@@ -83,6 +83,7 @@ add_executable(autoremix_plugin_tests
   support/AllocationCounter.cpp
   plugin/test_editor_lifetime.cpp
   plugin/test_processor_audio.cpp
+  plugin/docs_screenshots.cpp
 )
 
 target_include_directories(autoremix_plugin_tests PRIVATE
@@ -92,6 +93,7 @@ target_include_directories(autoremix_plugin_tests PRIVATE
 )
 target_compile_definitions(autoremix_plugin_tests PRIVATE
   $<TARGET_PROPERTY:AutoRemix,COMPILE_DEFINITIONS>
+  AUTOREMIX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 target_link_libraries(autoremix_plugin_tests PRIVATE
   Catch2::Catch2

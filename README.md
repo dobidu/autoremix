@@ -1,671 +1,480 @@
 # AutoRemix
 
-> JUCE VST3/AU/Standalone plugin for creative stem-based audio remixing.
-> Single-binary install — no external runtime required.
+> Stem-based remix and mashup plugin: **VST3 · AU · LV2 · Standalone**.
+> Native C++20 on JUCE 8. Single binary, no Python, no external runtime.
 
-Load any audio file, separate it into stems, tweak per-stem levels and remix parameters, and get a processed output — all inside the plugin. No DAW required for the standalone mode.
+[![CI](https://github.com/dobidu/autoremix/actions/workflows/ci.yml/badge.svg)](https://github.com/dobidu/autoremix/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dobidu/autoremix)](https://github.com/dobidu/autoremix/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-Stem separation and remix engines are **pluggable**: new backends register via `SeparatorRegistry` / `RemixRegistry` without touching existing code.
+Drop in a track. AutoRemix splits it into four stems (vocals, drums, bass, other), lets you
+audition and balance them, then renders a remix in one of 16 styles: Chop & Screw, Slowed +
+Reverb, Phonk, Jersey Club, structure-aware trap edits and more. Add a second track to build a
+**mashup**: AutoRemix matches tempo and key for you.
 
----
+![AutoRemix: remix rendered, comparing original and remix](docs/screenshots/07_render_done.png)
 
-## Screenshots
+- **Two separators.** Instant algorithmic band-split, or the htdemucs neural network (ONNX Runtime) on CPU or GPU (CUDA, DirectML, CoreML).
+- **16 remix styles, 8 mashup templates.** All are plain JSON, so you can write your own.
+- **23 effect ops** you can chain per stem: chops (beat, onset, bar, energy-gated, structural), delays, reverbs, saturation, bitcrush, vinyl, sidechain, filter sweeps.
+- **Structure-aware remixes.** Finds sections and the energy peak, rebuilds the arrangement bar by bar, and can drop your own risers and impacts at the drop.
+- **Analysis built in.** BPM, beat grid, onsets, key (Krumhansl-Schmuckler), LUFS (EBU R128).
+- **Works in a DAW.** It passes your track's audio through and adds previews on top. Drag any stem from the plugin straight onto a DAW track.
 
-| Screen | Description |
-|--------|-------------|
-| ![Drop Zone](docs/screenshots/01_drop.png) | **Step 1 — Drop Zone**: drag a file or browse |
-| ![Separating](docs/screenshots/02_separating.png) | **Step 2 — Separating**: 4-stem extraction in progress |
-| ![Stems Ready](docs/screenshots/03_stem_ready.png) | **Step 3 — Stems Ready**: per-stem playback, mix, and drag-to-DAW |
-| ![Mode Params](docs/screenshots/04_mode_params.png) | **Step 4 — Mode & Parameters**: choose style, tune remix settings |
-| ![Render](docs/screenshots/05_render.png) | **Step 5 — Render**: waveform comparison, play original vs remix/mashup |
-| ![Mashup](docs/screenshots/06_mashup.png) | **Step 6 — Mashup**: combine 2 tracks, two-column 8-stem mixer, 8 built-in templates |
-
-> **Note:** Screenshots not yet captured. Run the standalone app and record your own.
-
----
-
-## Quick Start
-
-**Linux / macOS**
-
-```bash
-# 1. Clone
-git clone --recurse-submodules https://github.com/dobidu/autoremix.git
-cd autoremix
-
-# 2. Build plugin
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-
-# 3. Launch standalone
-./build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix
-```
-
-**Windows**
-
-```bat
-:: 1. Clone
-git clone --recurse-submodules https://github.com/dobidu/autoremix.git
-cd autoremix
-
-:: 2. Build plugin
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-
-:: 3. Launch standalone
-build\plugin\AutoRemix_artefacts\Release\Standalone\AutoRemix.exe
-```
+> **Status.** Latest release: **v4.3.0**. `main` is moving toward **v5.0.0** (Creative DJ Suite).
+> Phases 31–33 (song structure, effects expansion, samples) are merged. A release audit is in progress.
+> See [Known limitations](#known-limitations).
 
 ---
 
-## Complete Tutorial
+## Contents
 
-### Prerequisites
-
-- Plugin built and launched (standalone or loaded in DAW as VST3/AU)
-- Audio file ready (WAV, AIFF, FLAC, MP3, OGG, M4A)
-
-### The Interface
-
-The plugin window is **960 × 600 px**. It has three persistent zones and a central area that changes per screen:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │  ← header
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                     │
-│                         [ current screen content ]                                  │
-│                                                                                     │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Ready                                                                              │  ← status bar
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-- **Separator combo** (header): choose stem separator before processing
-- **MODEL indicator** (top-right): shows Demucs model download status when using ML separation
-- **Status bar** (footer): shows current operation and messages
+- [Install](#install)
+- [Walkthrough](#walkthrough)
+- [Remix styles](#remix-styles)
+- [Mashup templates](#mashup-templates)
+- [Custom presets](#custom-presets)
+- [Stem separators and GPU](#stem-separators-and-gpu)
+- [Architecture](#architecture)
+- [Build from source](#build-from-source)
+- [Tests](#tests)
+- [Known limitations](#known-limitations)
+- [License](#license)
 
 ---
 
-### Step 1 — Load a File
+## Install
 
-**Screen: Empty (Drop Zone)**
+Download the zip for your platform from [Releases](https://github.com/dobidu/autoremix/releases):
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                     │
-│                                                                                     │
-│                        Drop an audio file here                                      │
-│                             — or —                                                  │
-│                           [ Browse... ]                                             │
-│                                                                                     │
-│                                                                                     │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Ready                                                                              │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
+| Platform | CPU build | GPU build |
+|---|---|---|
+| Linux x64 | `AutoRemix-linux-vX.Y.Z.zip` | `AutoRemix-linux-gpu-vX.Y.Z.zip` (CUDA 11.8+) |
+| Windows x64 | `AutoRemix-windows-vX.Y.Z.zip` | `AutoRemix-windows-gpu-vX.Y.Z.zip` (DirectML, any DX12 GPU) |
+| macOS (universal) | `AutoRemix-macos-vX.Y.Z.zip` | `AutoRemix-macos-gpu-vX.Y.Z.zip` (CoreML, Apple Silicon) |
 
-> `[SCREENSHOT: 01-empty.png — drop zone with drag-drop hint and Browse button]`
+Copy the plugin bundle to your plugin folder, or run the Standalone app directly:
 
-**How to load a file:**
+| Format | Linux | macOS | Windows |
+|---|---|---|---|
+| VST3 | `~/.vst3/` | `~/Library/Audio/Plug-Ins/VST3/` | `C:\Program Files\Common Files\VST3\` |
+| AU | n/a | `~/Library/Audio/Plug-Ins/Components/` | n/a |
+| LV2 | `~/.lv2/` | `~/Library/Audio/Plug-Ins/LV2/` | `%APPDATA%\LV2\` |
 
-- **Drag and drop**: drag any supported audio file onto the plugin window
-- **Browse**: click the Browse button to open a file picker
-
-Supported formats: `.wav`, `.aif`, `.aiff`, `.mp3`, `.flac`, `.ogg`, `.m4a`
-
-After loading, the plugin analyses the file (BPM detection, key detection) and shows a waveform preview:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                     │
-│   ▒▒▒▓▓▒░░▒▒▓▒░▒▒▓▓░▒▒▒▒▓▓▒░░▒▒▓▒░▒▒▓▓░▒▒▒▒▓▓▒░░▒▒▓▒░▒▒▓▓░                          │
-│                                                                                     │
-│   detected: 128 BPM  ·  A minor                                                     │
-│                                                                                     │
-│                   [ Separate Stems ]       [ Change File ]                          │
-│                                                                                     │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Analyzed: 128.0 BPM, A minor                                                       │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-> `[SCREENSHOT: 01b-empty-loaded.png — waveform visible, BPM and key displayed, Separate Stems button]`
-
-**Before separating**, choose your stem separator in the header combo:
-- **Algorithmic FFT** — fast, always available, rough stems (band-split)
-- **Demucs (ML)** — professional-quality isolation using the htdemucs neural network. On first use, the plugin automatically downloads the htdemucs model (~353 MB). Subsequent launches use the cached model from your app data directory.
-
-Click **Separate Stems** to proceed.
+The first time you pick **Demucs (ML)**, the plugin downloads the htdemucs model (about 353 MB).
+It checks the SHA-256 and caches the model. See [Stem separators and GPU](#stem-separators-and-gpu).
 
 ---
 
-### Step 2 — Stem Separation
+## Walkthrough
 
-**Screen: Separating**
+The window is 960 × 600. The header holds the **separator** selector and the **MODEL** status dot.
+The footer is the status bar. The middle is one of six screens:
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│                          SEPARATING                                                 │
-│                                                                                     │
-│   Vocals  ████████████████████░░░░░░░░░░░░░░░░░░░   done                            │
-│   Drums   ████████████████████████████░░░░░░░░░░░░   done                           │
-│   Bass    ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   processing...                  │
-│   Other   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   waiting                        │
-│                                                                                     │
-│                         12 s                                                        │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Separating stems...                                                                │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-> `[SCREENSHOT: 02-separating.png — 4 stem progress rows with elapsed time counter]`
-
-The plugin runs the selected separator natively. Algorithmic FFT is instant; Demucs ML inference may take 30–120 s on CPU. Progress is shown per-stem with an elapsed timer. This screen navigates automatically to Stems Ready when complete.
-
----
-
-### Step 3 — Stems Ready
-
-**Screen: Stems Ready**
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  STEMS                                                                              │
-│                                                                                     │
-│  ● Vocals  ▒▒▓▓▒░▒░░░▒▒▒▓▒▒▒░░▒▒▒▒▒▓▓▒░░▒▒░   ▶  M  S  ──────●────── 1.0           │
-│  ● Drums   ▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░▒░   ▶  M  S  ──────●────── 1.0           │
-│  ● Bass    ▓▓░░░░▓▓░░░░▓▓░░░░▓▓░░░░▓▓░░░░▓▓   ▶  M  S  ──────●────── 1.0           │
-│  ● Other   ░▒▓▒░▓▒░▓▒░▓▒░░▒░░░▒░░▒▒░░▒░░░▒░   ▶  M  S  ──────●────── 1.0           │
-│                                                                                     │
-│  [ < Back ]                                              [ Choose Style > ]         │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Stems ready. Play, adjust mix, then choose a remix style.                          │
-└─────────────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Empty
+    Empty --> Separating: Prepare Stems
+    Separating --> StemsReady: done
+    Separating --> Empty: cancel / error
+    StemsReady --> ModeParams: Remix
+    StemsReady --> Separating: Mashup (pick track B)
+    Separating --> Mashup: track B done
+    ModeParams --> Render: Render
+    Mashup --> Render: Generate
+    Render --> ModeParams: New Remix
+    Render --> Mashup: New Mashup
+    Render --> Empty: New File
+    StemsReady --> Empty: Back
 ```
 
-> `[SCREENSHOT: 03-stems-ready.png — 4 stem rows with waveforms, play/mute/solo controls, gain sliders]`
+*The screenshots below come from the real editor running the real pipeline: Demucs separation,
+a Phonk remix and a Vocal Acapella mashup of two 75-second music excerpts.
+[`tests/plugin/docs_screenshots.cpp`](tests/plugin/docs_screenshots.cpp) regenerates them.
+See [Tests](#tests).*
 
-**Controls per stem row:**
+### 1. Load a file
 
-| Control | Action |
-|---------|--------|
-| `▶` / `■` | Play / stop this stem. Multiple stems can play simultaneously. A white cursor moves over the waveform while playing. |
-| `M` (Mute) | Silence this stem in the remix output |
-| `S` (Solo) | Mute all other stems |
-| Slider (0–2×) | Per-stem gain applied to the remix output (0 = silent, 1 = unity, 2 = double) |
+Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF, FLAC, MP3, OGG, M4A.
 
-**Drag to DAW**: drag any stem row out of the plugin window to export the raw stem WAV file directly to a DAW track or file manager.
+![Drop zone](docs/screenshots/01_drop.png)
 
-When satisfied with the stem balance, click **Choose Style →** to proceed.
+AutoRemix analyses the file in the background. It shows the waveform, BPM and key.
+Pick a separator in the header, then click **Prepare Stems >**.
 
----
+![File loaded and analysed](docs/screenshots/02_loaded.png)
 
-### Step 4 — Mode & Parameters
+### 2. Separate
 
-**Screen: Mode Params**
+Separation runs on a background job and can be cancelled. Algorithmic FFT takes about a second.
+Demucs on CPU takes roughly 30–120 s per track, and 3–10× less on a GPU build.
+The **MODEL** dot shows the model state: green = cached, amber = downloading, blue = GPU active, red = missing or error.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  STYLE                                                                              │
-│  [ Chop & Screw ▼──────────────────────────────────────── ] [ Save as Preset ]      │
-│                                                                                     │
-│  PARAMETERS                                                                         │
-│  Target BPM   ──────────●─────────────  89.6  BPM                                   │
-│  Pitch Shift  ──●───────────────────── −4.0   semi                                  │
-│  Reverb Mix   ──────●───────────────── 0.05                                         │
-│  Chop Mode    [ Beat-Aligned ▼]                                                     │
-│  Chop Beats   ────────●────────────────  2.0  beats                                 │
-│                                                                                     │
-│  [ < Back ]                                                  [ Remix → ]            │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Detected: 128.0 BPM → target 89.6 BPM                                              │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
+![Separating with Demucs](docs/screenshots/03_separating.png)
 
-> `[SCREENSHOT: 04-mode-params.png — preset combo, parameter sliders, chop mode combo, Save as Preset button]`
+### 3. Audition and balance stems
 
-**Style preset combo** — choose from 9 built-in styles or any user presets:
+Each stem row has a waveform, **▶** play/stop, **M**ute, **S**olo and a gain slider from 0 to 2×.
+Several stems can play at once. Click a waveform to seek.
+**Drag a row** out of the window to drop that stem's WAV onto a DAW track or into a folder.
 
-| Preset | Engine | Character |
-|--------|--------|-----------|
-| Chop & Screw | chopped_screwed | 0.7× tempo, −4 semi pitch |
-| Slowed Reverb | slowed_reverb | 0.75× tempo, heavy reverb |
-| Drum & Bass | drum_and_bass | 2× drums, bass boost |
-| Trap Stutter | effect chain | beat-chop vocals, onset drums |
-| Onset Drill | effect chain | onset vocal chop, energy gate |
-| Structural Loop | effect chain | structural reorder + reverb |
-| Phonk | effect chain | 0.88×, −3 semi, bass boost |
-| Jersey Club | effect chain | 1.25× drums, tight vocal chops |
-| Nightcore | effect chain | 1.30×, +4 semi |
+![Stems ready, vocals playing](docs/screenshots/04_stems_ready.png)
 
-**Parameters:**
+From here, **Remix >** goes to a single-track remix and **Mashup >** opens track B.
 
-| Parameter | Range | Description |
-|-----------|-------|-------------|
-| Target BPM | 40–200 | Output tempo. Defaults from preset. Detected source BPM shown in status bar. |
-| Pitch Shift | −24 to +24 semi | Pitch shift in semitones |
-| Reverb Mix | 0–1 | Wet/dry reverb blend |
-| Chop Mode | 6 options | How effect-chain presets cut the audio (see table below) |
-| Chop Beats | 0.25–16 | Chop interval in beats (active for Fixed and Beat-Aligned modes) |
+### 4. Pick a style
 
-**Chop Mode options** (effect-chain presets only):
+Choose one of the [16 remix styles](#remix-styles). Each one sets defaults you can override:
 
-| Mode | Description |
-|------|-------------|
-| Fixed (ms) | Fixed-interval chop in milliseconds |
-| Beat-Aligned | Cuts at beat positions |
-| Onset-Triggered | Cuts at transient onsets (drum hits, note attacks) |
-| Bar-Locked | Cuts every N beats (default 4 = one bar) |
-| Energy Gate | Silences low-energy regions below threshold |
-| Structural | Reorders structural segments (verse/chorus-level) |
+| Control | Range | Notes |
+|---|---|---|
+| Target BPM | 40–200 | Starts at the style's tempo factor × detected BPM |
+| Pitch | −12 to +12 semitones | |
+| Reverb mix | 0–1 | |
+| Chop mode | Fixed · Beat · Onset · Bar · Energy · Structural | Effect-chain styles only |
+| Chop beats | 0.25–8 | For Fixed and Beat modes |
 
-**Save as Preset**: enter a name → saves to `~/.config/autoremix/modes/` (Linux/macOS) or `%APPDATA%\autoremix\modes\` (Windows). Appears in the combo immediately.
+![Mode and parameters with the Phonk style](docs/screenshots/05_mode_params.png)
 
-Click **Remix →** to start rendering.
+### 5. Render and compare
 
----
+**Render >** starts an offline render, which you can cancel.
 
-### Step 5 — Render & Compare
+![Rendering](docs/screenshots/06_rendering.png)
 
-**Screen: Render — in progress**
+When it finishes, the original and the remix sit as two waveforms. **▶ Original** and **▶ Remix**
+switch between them; click either waveform to seek. **Save** writes the WAV wherever you choose.
+**New Remix** keeps your stems and goes back to the style screen.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│                           RENDERING...                                              │
-│                              42 s                                                   │
-│  ████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░             │
-│                                                                                     │
-│                           [ Cancel ]                                                │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Remixing...                                                                        │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
+![Remix done, remix playing](docs/screenshots/07_render_done.png)
 
-> `[SCREENSHOT: 05a-rendering.png — progress bar and elapsed timer while remix runs]`
+### 6. Mashup two tracks
 
-A Cancel button aborts and returns to Mode Params.
-
-**Screen: Render — done**
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  DONE                                                                               │
-│                                                                                     │
-│  ORIGINAL ─────────────────────────────────────────────────────────────────────     │
-│  ▒▒▓▓▒░▒░░░▒▒▒▓▒▒▒░░▒▒▒▒▒▓▓▒░░▒▒░▒░░░▒▒▒▓▒▒▒░░▒▒▒▒▒▓▓▒░░▒▒▒▒▓▓▒░▒░░░▒▒▒             │
-│                                                                                     │
-│  REMIX ──────────────────────────────────────────────────────────────────────────   │
-│  ▓▒░▒░░░▒▒▒▓▒▒▒░░▒▒▒▒▒▓▓▒░░▒▒░▒░░░▒▒░▒▒▒▒░▒▒▒▓▒▒░░▒▒▒▒▒▒░▒░░░▒▒▒▒▓▓▒░▒░░░▒▒         │
-│                                                                                     │
-│  [ New File ]  [ ▶ Original ]  [ ▶ Remix ]  [ Save ]          [ New Remix ]        │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Done. Output: /tmp/autoremix/output/track_remix.wav                                │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-> `[SCREENSHOT: 05b-done.png — DONE state with two stacked waveforms and action buttons]`
-
-**Comparing Original vs Remix:**
-
-- **▶ Original** — plays the source file through the plugin. A white cursor moves across the Original waveform while playing. Click again to stop.
-- **▶ Remix** — plays the rendered remix. A white cursor moves across the Remix waveform. Switching between Original/Remix stops the other automatically.
-
-**Other actions:**
-
-| Button | Action |
-|--------|--------|
-| Save | Save remix WAV to a location you choose |
-| New Remix | Return to Mode Params and adjust settings |
-| New File | Start over with a new audio file |
-
----
-
-### Step 6 — Mashup (combine two tracks)
-
-Pair two tracks into a single coherent remix. AutoRemix reuses the same
-stem-separation, BPM detection, key detection, and time-stretch +
-pitch-shift infrastructure to align track B to track A automatically.
-
-**Entry point**: from **ScreenStemsReady** (after track A is separated),
-click the **[MASHUP >]** footer button (teal). The orange **[REMIX >]**
-button continues to the single-track remix flow — the two are independent.
-
-A file picker opens for track B. After picking, the status bar reports
-`Track B: analyzing... → Track B: separating...` and you land on the
-mashup screen.
-
-**Screen: Mashup**
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix   [Algorithmic FFT ▼]                                              MODEL │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  MASHUP   TEMPLATE [ Vocal Acapella ▼ ]                          [ Advanced ▾ ]    │
-│                                                                                     │
-│  TRACK A | track_a.wav        │  TRACK B | track_b.wav                              │
-│  BPM 128.0  KEY Am            │  BPM 96.0   KEY C                                   │
-│  ─────────────────────────────┼─────────────────────────────                       │
-│  VOCALS   ──────────●────── 1.0  │  VOCALS  ●─────────────── 0.0                    │
-│  DRUMS    ●──────────────── 0.0  │  DRUMS   ──────────●───── 1.0                    │
-│  BASS     ●──────────────── 0.0  │  BASS    ──────────●───── 1.0                    │
-│  OTHER    ●──────────────── 0.0  │  OTHER   ──────────●───── 1.0                    │
-│                                                                                     │
-│  TARGET BPM  ──●──────────  128.0    TARGET KEY  [ Anchor to A ▼]                  │
-│                                                                                     │
-│  [ < Back ]                                              [ Generate > ]            │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│  Track B ready                                                                      │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-> `[SCREENSHOT: 06-mashup.png — two-column 8-stem mixer with TEMPLATE combo and Advanced ▾]`
-
-**The two-column mixer**: 8 volume sliders total — one per stem per track.
-Slide to 0 for silence, 1 for unity, 2 for +6 dB. The mashup output is the
-sum of all 8 weighted stems, LUFS-normalized.
-
-**Templates** (one-click presets): the TEMPLATE combo populates every
-slider and the Advanced section. 8 built-ins ship with AutoRemix:
-
-| Template | Description |
-|----------|-------------|
-| Vocal Acapella | A's voice over B's instrumental — classic mashup |
-| Drum Swap | A's track with B's drums replacing A's |
-| Slowed Mashup | Both tracks slowed (0.75×) + heavy reverb + −2 semi |
-| Nightcore Mashup | Both tracks sped up (1.30×) and pitched up (+4 semi) |
-| Dub Echo | A's vocals swimming over B's drums + bass + heavy reverb |
-| Instrumental Layer | A's instrumentals layered with B's pads + drums |
-| Bass Swap | A's track with B's bass line replacing A's |
-| Frankenstein | Balanced split: A vox + other, B drums + bass |
-
-Custom user templates: drop your own JSON files in `~/.config/autoremix/mashup/`
-(Linux/macOS) or `%APPDATA%\autoremix\mashup\` (Windows). User mashup templates
-are loaded at startup alongside the 8 built-in templates.
-
-**Advanced ▾ (5 feel knobs)**: click to reveal extra sliders for finer
-sonic control. All five start at no-op defaults, so collapsed = same as
-the simple mixer.
+From *Stems ready*, click **Mashup >** and pick track B. AutoRemix analyses and separates it, then
+opens a two-column, eight-stem mixer. Choose a [template](#mashup-templates) or **Free mix**,
+set the target BPM and key, and open **Advanced ▾** for five feel knobs:
 
 | Knob | Range | Effect |
-|------|-------|--------|
-| Tempo Mod | 0.5–1.5× | Multiplier on top of the anchored BPM. 0.75 = slowed, 1.3 = nightcore |
-| Master Pitch | −12 to +12 semi | Extra pitch shift on the final mix, on top of key matching |
-| Reverb Mix | 0–1 | Master reverb wet level |
-| Reverb Room | 0–1 | Master reverb room size |
-| HPF Track B | 0–400 Hz | High-pass filter on track B before mixing — solves the "two bass lines clashing" problem in layered mashups |
+|---|---|---|
+| Tempo mod | 0.5–1.5× | On top of the target BPM. 0.75 sounds slowed, 1.3 sounds nightcore |
+| Master pitch | −12 to +12 semitones | Applied after key matching |
+| Reverb mix / room | 0–1 | Master reverb |
+| HPF track B | 0–400 Hz | Keeps two bass lines from fighting |
 
-**Auto-alignment**: when you click **Generate >**, AutoRemix:
-1. Separates both tracks (if not already cached for this session)
-2. Detects A and B's BPM + key independently
-3. Time-stretches track B to match `target_bpm × tempo_modifier` (clamp 0.5–2.0)
-4. Pitch-shifts track B by the shortest semitone path to `target_key`
-5. Applies per-stem gains for both tracks
-6. Sums all 8 weighted stems, truncating to the shorter track
-7. Applies master pitch + reverb if non-zero
-8. LUFS-normalizes and writes the output WAV
+![Mashup mixer with Vocal Acapella template and Advanced open](docs/screenshots/08_mashup.png)
 
-A rendering screen with elapsed seconds appears while the engine works
-(can take 15–120 s depending on separator choice and track length). Result
-lands on the ScreenRender Done state, where you can play the mashup, save
-it, or return to start a new one.
+**Generate >** renders the mashup. The result screen plays Track A, Track B and the Mashup.
+
+![Mashup done, mashup playing](docs/screenshots/09_mashup_done.png)
 
 ---
 
-## Requirements
+## Remix styles
 
-### Linux
-- CMake ≥ 3.22, Ninja
-- GCC 12+ or Clang 14+ (C++20)
-- `libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxinerama-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libcurl4-openssl-dev`
+| Style | Engine | Character |
+|---|---|---|
+| Chop & Screw | `chopped_screwed` | Houston-style: tempo down, pitch down, periodic chops |
+| Slowed + Reverb | `slowed_reverb` | Slowed tempo with a heavy reverb wash |
+| Drum & Bass | `drum_and_bass` | Drums doubled in tempo, heavy bass boost |
+| Trap Stutter | effect chain | Half-beat vocal stutter, onset-locked drums, bass boost |
+| Onset Drill | effect chain | Tight onset chops on vocals, energy-gated atmosphere |
+| Structural Loop | effect chain | Plays the song's sections in reverse order |
+| Phonk | effect chain | Slow and dark: saturated bass, vinyl dust, cavernous reverb |
+| Jersey Club | effect chain | Sped-up rhythm section, rapid vocal chops, 808 forward |
+| Nightcore | effect chain | Sped up and pitched up |
+| Lo-Fi Banger | effect chain | Tape warmth, vinyl crackle, bitcrush, sidechain pump |
+| Tape Dream | effect chain | Wobbly tape delay, plate reverb wash, vinyl |
+| Bitcrush Bounce | effect chain | Half-beat stutter into ping-pong delay, crushed synths |
+| Dub Wise | effect chain | Tape echo on vocals, dotted delay throws, heavy bass |
+| Trap Banger (Structured) | `structured_remix` | Sparse intro → verse → heavy drop → filtered outro |
+| Trap Banger (With Samples) | `structured_remix` | Same, plus your riser and impact samples placed automatically |
+| Festival Lift (Structured) | `structured_remix` | Stripped intro, full verse, doubled drop at the energy peak |
 
-### macOS
-- Xcode 14+ (Command Line Tools sufficient)
-- CMake ≥ 3.22, Ninja (`brew install cmake ninja`)
+## Mashup templates
 
-### Windows
-- Visual Studio 2022 with C++ workload
-- CMake ≥ 3.22 (included with VS or from cmake.org)
-- No extra system libs required
+| Template | Idea |
+|---|---|
+| Vocal Acapella | A's voice over B's instrumental |
+| Drum Swap | A's track with B's drums |
+| Bass Swap | A's track with B's bass line |
+| Dub Echo | A's vocals over B's drums and bass, heavy reverb |
+| Instrumental Layer | A's instruments thickened with B's pads and drums |
+| Frankenstein | A's voice and harmony, B's drums and bass |
+| Slowed Mashup | Both tracks slowed, drenched in reverb |
+| Nightcore Mashup | Both tracks sped up and pitched up |
+
+How a mashup is built:
+
+```mermaid
+flowchart LR
+    A[Track A stems] --> G[Per-stem gains A]
+    B[Track B stems] --> T["Time-stretch B<br/>to target BPM × tempo mod<br/>(clamped 0.5–2×)"]
+    T --> K["Pitch-shift B<br/>shortest path to target key"]
+    K --> H[HPF track B]
+    H --> GB[Per-stem gains B]
+    G --> S((Σ 8 stems))
+    GB --> S
+    S --> M["Master pitch + reverb<br/>(if set)"]
+    M --> L[LUFS normalise] --> O[(mashup.wav)]
+```
 
 ---
 
-## Build
+## Custom presets
 
-### Linux / macOS
+Styles and templates are JSON. The built-ins are embedded in the binary. Your own files load at
+start-up, next to them:
 
-```bash
-git clone --recurse-submodules https://github.com/dobidu/autoremix.git
-cd autoremix
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-```
+| Kind | Linux | macOS | Windows |
+|---|---|---|---|
+| Remix styles | `~/.config/autoremix/modes/` | `~/Library/Application Support/autoremix/modes/` | `%APPDATA%\autoremix\modes\` |
+| Mashup templates | `~/.config/autoremix/mashup/` | `…/autoremix/mashup/` | `%APPDATA%\autoremix\mashup\` |
+| Samples | `~/.config/autoremix/samples/` | `…/autoremix/samples/` | `%APPDATA%\autoremix\samples\` |
 
-**Artifacts:**
-```
-build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix          # Linux
-build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix.app      # macOS
-build/plugin/AutoRemix_artefacts/Release/VST3/AutoRemix.vst3/
-build/plugin/AutoRemix_artefacts/Release/AU/AutoRemix.component/       # macOS only
-```
+Files are validated as they load. A file without an `id` is skipped. Unknown ops are dropped,
+and out-of-range values are clamped. The full schema is
+[`sidecar/server/presets/schema.json`](sidecar/server/presets/schema.json). The built-in presets in the
+same folder make good starting points.
 
-### Running tests
+**Effect-chain style.** Ops run in order. Each op targets `"all"`, one stem, or a list of stems.
 
-The automated suite (Catch2) builds with CMake presets. Each preset uses its own
-`build-<preset>/` directory and 4 build jobs:
-
-```bash
-cmake --preset debug && cmake --build --preset debug && ctest --preset debug
-
-# Sanitizers (Linux/macOS): AddressSanitizer + UBSan, and ThreadSanitizer
-cmake --preset asan && cmake --build --preset asan --target autoremix_tests autoremix_plugin_tests && ctest --preset asan
-cmake --preset tsan && cmake --build --preset tsan --target autoremix_tests autoremix_plugin_tests && ctest --preset tsan
-```
-
-Tests tagged `[editor]` need a display; without one they are reported as skipped.
-On a headless Linux box run them under `xvfb-run -a ctest --preset debug`.
-
-### Windows
-
-```bat
-git clone --recurse-submodules https://github.com/dobidu/autoremix.git
-cd autoremix
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-```
-
-**Artifacts:**
-```
-build\plugin\AutoRemix_artefacts\Release\Standalone\AutoRemix.exe
-build\plugin\AutoRemix_artefacts\Release\VST3\AutoRemix.vst3\
-```
-
-### GPU Acceleration (v4.1+ / CoreML v4.2+)
-
-Build with `-DAUTOREMIX_GPU=ON` to enable GPU-accelerated Demucs inference (~3–10× faster than CPU).
-
-| Platform | Backend | System requirement |
-|----------|---------|-------------------|
-| Linux    | CUDA EP (ORT 1.17) | CUDA 11.8+ runtime installed |
-| Windows  | DirectML EP (DX12) | Windows 10 1903+ (any modern GPU) |
-| macOS    | CoreML EP (Neural Engine) | macOS 12+ on Apple Silicon |
-
-```bash
-# Linux (CUDA)
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUTOREMIX_GPU=ON
-cmake --build build --parallel
-
-# Windows (DirectML) — in MSVC Developer Command Prompt
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DAUTOREMIX_GPU=ON
-cmake --build build --config Release --parallel
-```
-
-Pre-built GPU binaries are on the [Releases](https://github.com/dobidu/autoremix/releases) page
-(`AutoRemix-linux-gpu-vX.Y.Z.zip`, `AutoRemix-windows-gpu-vX.Y.Z.zip`, `AutoRemix-macos-gpu-vX.Y.Z.zip`).
-The plugin falls back to CPU automatically if no compatible GPU is found at runtime.
-The model status dot turns **blue** when GPU EP is active.
-
----
-
-## Stem Separators
-
-| ID | Method | Quality | Speed |
-|----|--------|---------|-------|
-| `algorithmic` | FFT band-split (native IIR) | Low (leaky, bleeding) | Instant |
-| `demucs` | htdemucs ONNX via ORT 1.17.0 | High (clean isolation) | ~30–120 s CPU |
-
-**Demucs model download**: on first use, the plugin downloads `htdemucs.onnx`
-(~353 MB) and caches it in your app data directory:
-- Linux: `~/.config/autoremix/models/htdemucs.onnx`
-- macOS: `~/Library/Application Support/autoremix/models/htdemucs.onnx`
-- Windows: `%APPDATA%\autoremix\models\htdemucs.onnx`
-
-Subsequent launches skip the download. No manual installation needed.
-
----
-
-## Remix Engines & Presets
-
-### Built-in Engine Presets
-
-| Preset | Engine | Character |
-|--------|--------|-----------|
-| Chop & Screw | chopped_screwed | 0.7× tempo, −4 semi pitch, chop every 2 s |
-| Slowed Reverb | slowed_reverb | 0.75× tempo, algorithmic reverb |
-| Drum & Bass | drum_and_bass | 2× drums, bass boost +6 dB |
-
-### Built-in Effect-Chain Presets
-
-| Preset | Style | Key ops |
-|--------|-------|---------|
-| Trap Stutter | Trap | beat-chop vocals ×3, onset drums ×2, +8 dB bass |
-| Onset Drill | Drill | onset vocal chop, energy gate other, beat bass |
-| Structural Loop | Experimental | structural reorder + reverb + 0.85× stretch |
-| Phonk | Phonk | 0.88×, −3 semi, +8 dB bass, dark reverb |
-| Jersey Club | Jersey Club | 1.25× drums/bass, tight onset vocal chops ×3 |
-| Nightcore | Nightcore | 1.30× all, +4 semi (vocals + other only) |
-
----
-
-## Custom Presets
-
-Presets are JSON files. Drop them in `~/.config/autoremix/modes/` (Linux/macOS) or `%APPDATA%\autoremix\modes\` (Windows). User presets are loaded at startup alongside the 9 built-in presets.
-
-**Engine-based preset (v1.0):**
-```json
-{
-  "id": "my_style",
-  "version": "1.0",
-  "name": "My Style",
-  "engine": "chopped_screwed",
-  "params": {
-    "tempo_factor": 0.80, "pitch_shift_semi": -2.0,
-    "reverb_mix": 0.20, "chop_interval_ms": 1500.0,
-    "bass_boost_db": 0.0, "drums_tempo_factor": 1.0
-  },
-  "stem_mix": { "vocals": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0 },
-  "effects": []
-}
-```
-
-**Effect-chain preset (v2.0):**
 ```json
 {
   "id": "my_chain",
   "version": "2.0",
   "name": "My Chain",
-  "params": { "tempo_factor": 0.75, "pitch_shift_semi": -2.0, "reverb_mix": 0.1,
-              "chop_interval_ms": 0.0, "bass_boost_db": 0.0, "drums_tempo_factor": 1.0 },
+  "params":   { "tempo_factor": 0.85, "pitch_shift_semi": -2.0, "reverb_mix": 0.1 },
   "stem_mix": { "vocals": 1.0, "drums": 1.0, "bass": 1.2, "other": 0.8 },
   "effects": [
-    { "op": "time_stretch", "stems": "all",    "params": { "factor": 0.75 } },
-    { "op": "reverb",       "stems": "all",    "params": { "mix": 0.20, "room_size": 0.7 } },
-    { "op": "bass_boost",   "stems": ["bass"], "params": { "db": 6.0 } }
+    { "op": "time_stretch",   "stems": "all",      "params": { "factor": 0.85 } },
+    { "op": "chop_beats",     "stems": ["vocals"], "params": { "division": 2, "repeat": 2 } },
+    { "op": "delay_tape",     "stems": ["vocals"], "params": { "mix": 0.3 } },
+    { "op": "saturation",     "stems": ["bass"],   "params": { "drive": 0.5 } },
+    { "op": "sidechain",      "stems": ["other"],  "params": { "depth": 0.6 } }
   ]
 }
 ```
 
-**Available effect ops:**
+**Structured style.** It arranges song sections. `anchor` is one of `first`, `second`, `last` or
+`energy_peak`. `layer` sets the stem gains for that slot.
 
-| Op | Key param(s) | Description |
-|----|-------------|-------------|
-| `time_stretch` | `factor` (0.1–4.0) | Tempo scaling (<1 = slower) |
-| `pitch_shift` | `semitones` (−24–24) | Pitch change |
-| `reverb` | `mix`, `room_size` | Algorithmic reverb |
-| `chop` | `interval_ms` | Fixed-interval chop |
-| `bass_boost` | `db` | Low-shelf boost/cut |
-| `eq_highpass` | `cutoff_hz` | High-pass filter |
-| `chop_beats` | `division`, `repeat` | Beat-aligned chop |
-| `chop_onsets` | `min_gap_ms`, `threshold`, `repeat` | Onset-triggered chop |
-| `chop_bars` | `beats_per_bar`, `repeat` | Bar-aligned chop |
-| `gate_energy` | `threshold_db`, `hold_ms` | Energy gate |
-| `structural_cut` | `n_segments`, `mode` | Structural segment reorder |
+```json
+"engine": "structured_remix",
+"structure": {
+  "enabled": true,
+  "arrangement": [
+    { "section": "intro", "length_bars": 4, "anchor": "first",       "layer": { "vocals": 0.3, "drums": 0.8 } },
+    { "section": "drop",  "length_bars": 8, "anchor": "energy_peak", "layer": { "drums": 1.5, "bass": 1.5 } }
+  ],
+  "samples": [
+    { "category": "riser",  "placement": "pre_drop", "gain": 0.8, "fade_ms": 200 },
+    { "category": "impact", "placement": "drop",     "gain": 1.0, "fade_ms": 10 }
+  ]
+}
+```
 
-`stems` accepts `"all"`, a single name, or a list: `["bass", "drums"]`.
+A sample's category comes from its file or folder name: `riser`, `impact`, `loop`, `adlib`,
+`stab`, `fx` or `one_shot`. Each sample is analysed for BPM and key, and stretched to the remix tempo.
+
+**The 23 effect ops**
+
+| Group | Ops |
+|---|---|
+| Time / pitch | `time_stretch`, `pitch_shift` |
+| Chops | `chop`, `chop_beats`, `chop_onsets`, `chop_bars`, `gate_energy`, `structural_cut` |
+| Tone | `bass_boost`, `eq_highpass`, `filter_sweep`, `saturation`, `bitcrusher`, `vinyl_sim` |
+| Delay | `delay_pingpong`, `delay_tape`, `delay_reverse`, `delay_dotted` |
+| Reverb | `reverb`, `reverb_plate`, `reverb_gated`, `reverb_reverse` |
+| Dynamics | `sidechain` |
+
+Parameter names and ranges for each op are in `schema.json`.
+
+---
+
+## Stem separators and GPU
+
+| Separator | Method | Quality | Speed (3-min track) |
+|---|---|---|---|
+| Algorithmic FFT | 4-band IIR split | Rough: bands bleed into each other | About 1 s |
+| Demucs (ML) | htdemucs, ONNX Runtime 1.21 | Clean isolation | 30–120 s on CPU, 3–10× faster on GPU |
+
+The model is downloaded on demand. It is checked against a pinned SHA-256, retried up to 3 times, and cached at:
+
+- Linux: `~/.config/autoremix/models/htdemucs.onnx`
+- macOS: `~/Library/Application Support/autoremix/models/htdemucs.onnx`
+- Windows: `%APPDATA%\autoremix\models\htdemucs.onnx`
+
+GPU builds (`-DAUTOREMIX_GPU=ON`) pick the execution provider at run time. If no compatible GPU is
+present, they fall back to CPU:
+
+| Platform | Execution provider | Requires |
+|---|---|---|
+| Linux | CUDA | CUDA 11.8+ runtime |
+| Windows | DirectML | Windows 10 1903+, DX12 GPU |
+| macOS | CoreML | macOS 12+, Apple Silicon |
 
 ---
 
 ## Architecture
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│  AutoRemix — Native C++ Plugin (JUCE 7, C++20)                         │
-│                                                                        │
-│  PluginProcessor                                                        │
-│  ├─ NativeAnalysis        (BPM, key, LUFS — juce::dsp)                 │
-│  ├─ NativeAlgorithmicSeparator  (4-band IIR cascade)                   │
-│  ├─ NativeDemucsSeparator       (htdemucs ONNX, ORT 1.17.0)           │
-│  │   └─ ModelDownloader   (DOD + SHA256 + retry × 3)                   │
-│  ├─ NativeRemixEngines    (ChoppedAndScrewed, SlowedReverb, DnB)       │
-│  ├─ NativeEffectChainEngine  (11-op DSL interpreter)                   │
-│  ├─ NativeMashupEngine    (BPM/key align + per-stem RubberBand)        │
-│  ├─ NativePresetLoaders   (binary-embedded JSONs + user dir override)  │
-│  ├─ TimePitchStretcher    (RubberBand offline)                         │
-│  └─ MixerAudioSource (StemPlayer[4] + preview transport)              │
-│                                                                        │
-│  PluginEditor (6-screen flow)                                          │
-│  ├─ ScreenEmpty → ScreenSeparating → ScreenStemsReady                  │
-│  ├─ ScreenModeParams → ScreenRender                                    │
-│  └─ ScreenMashup                                                       │
-└────────────────────────────────────────────────────────────────────────┘
+All processing is native C++ inside the plugin. There is no IPC and there are no child processes.
+The `sidecar/` folder holds the preset JSON sources that are embedded at build time. It also holds
+the retired v3 Python prototype, kept for reference.
+
+```mermaid
+flowchart TB
+    subgraph Editor["Editor (message thread)"]
+        direction LR
+        S1[ScreenEmpty] --> S2[ScreenSeparating] --> S3[ScreenStemsReady]
+        S3 --> S4[ScreenModeParams] --> S5[ScreenRender]
+        S3 --> S6[ScreenMashup] --> S5
+        CTX[(ScreenContext)]
+    end
+
+    subgraph Jobs["JobRunner pool (background)"]
+        AN["NativeAnalysis<br/>BPM · beats · onsets · key · LUFS · structure"]
+        SEP["Separators<br/>Algorithmic IIR · Demucs ONNX"]
+        ENG["Remix engines<br/>C&S · Slowed · DnB · EffectChain · Structured"]
+        MX[NativeMashupEngine]
+        SMP["SampleLibrary + SampleEngine"]
+        TPS["TimePitchStretcher<br/>(RubberBand)"]
+    end
+
+    subgraph Audio["Audio thread"]
+        CP["ClipPlayer<br/>lock-free voices: 4 stems + preview"]
+    end
+
+    PL["NativePresetLoaders<br/>embedded JSON + user dirs"] --> CTX
+    MD["ModelDownloader<br/>SHA-256 · retry · cache"] --> SEP
+    Editor -- "submit (inputs copied)" --> Jobs
+    Jobs -- "guarded completion" --> Editor
+    Editor -- "play / stop / seek" --> CP
+    ENG --> TPS
+    MX --> TPS
+    ENG --> SMP
 ```
 
-All processing is native C++. No HTTP IPC, no child processes.
+**Remix pipeline**
 
-**Pluggability:** implement `IStemSeparator` or `IRemixEngine`, register in the respective registry — no changes to existing code.
+```mermaid
+flowchart LR
+    F[Audio file] --> A[Analyse<br/>BPM · key] --> SP[Separate<br/>4 stems] --> MIX[Stem gains<br/>mute / solo]
+    MIX --> E{Engine}
+    E -->|legacy| L["C&S / Slowed / DnB"]
+    E -->|effect_chain| C[Ops in order, per stem]
+    E -->|structured_remix| ST[Analyse structure → arrange bars → layer gains → place samples]
+    L --> N[LUFS normalise] 
+    C --> N
+    ST --> N
+    N --> W[(remix.wav)]
+```
+
+**Threading rules.** These were enforced during the v5.0 release audit:
+
+- The **message thread** owns the UI and `ScreenContext`. It never waits on the audio thread.
+- **Jobs** run on a pool the processor owns. They get their inputs by value and never capture a
+  UI object. Completions reach the message thread only while the receiver is still alive. Every
+  job has a cancel token, and shutdown cancels the jobs and waits for them.
+- The **audio thread** runs only `ClipPlayer::render()`: no allocation, no locks, no file I/O.
+  Clips are published as atomic pointers and freed on the message thread once the audio thread
+  has moved past them. Input audio passes through, and previews are mixed on top.
+
+**Extending.** To add a separator or engine, implement `IStemSeparator` or `IRemixEngine` and
+register it in `SeparatorRegistry` or `RemixRegistry`. Existing code does not change. To add a
+new effect op, add it to `op_table()` in `NativeEffectChainEngine.h` and to `schema.json`.
+
+```
+plugin/
+  include/          interfaces, screens, look-and-feel
+    dsp/            analysis, separators, engines, effects, presets, samples, cues
+    jobs/           JobRunner + job bodies (NativeJobs.h)
+    audio/          ClipPlayer (real-time playback)
+  src/              processor, editor, registries
+sidecar/server/     preset + template JSON (embedded), schema.json, v3 prototype
+tests/              Catch2 suites (DSP, presets, jobs, clip player, editor lifetime)
+tools/              Demucs → ONNX export
+```
 
 ---
 
-## Known Limitations
+## Build from source
 
-- Algorithmic FFT separator: rough stems (band-split only). Use Demucs for production.
-- No real-time processing — offline batch only.
-- Demucs ML: native ONNX inference via ORT 1.17.0. ~30–120 s on CPU; GPU EP (CUDA/DirectML/CoreML) via `-DAUTOREMIX_GPU=ON` (v4.1+).
-- AU format (macOS): not code-signed — requires user to manually allow in System Settings > Privacy & Security on macOS 13+.
-- Linux: `libcurl4` required at runtime for the Demucs model download (pre-installed on most distros).
+**Requirements**
+
+- CMake 3.22 or newer, plus Ninja. A C++20 compiler: GCC 12+, Clang 14+, Xcode 14+ or Visual Studio 2022.
+- Linux packages: `libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxinerama-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libcurl4-openssl-dev`
+
+JUCE comes in as a git submodule. CMake fetches RubberBand, ONNX Runtime (SHA-256 pinned), cpr,
+nlohmann/json and Catch2.
+
+```bash
+git clone --recurse-submodules https://github.com/dobidu/autoremix.git
+cd autoremix
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release      # add -DAUTOREMIX_GPU=ON for GPU
+cmake --build build --parallel
+./build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix
+```
+
+On Windows, use a Developer Command Prompt and drop `-G Ninja` (the default generator is Visual Studio).
+Pass `--config Release` to the build command.
+
+Build output is in `build/plugin/AutoRemix_artefacts/Release/`, in the folders `Standalone/`, `VST3/`,
+`LV2/` and `AU/` (`AU/` on macOS only).
+
+---
+
+## Tests
+
+The suite uses Catch2 and runs from CMake presets. Each preset builds into its own `build-<preset>/` folder:
+
+```bash
+cmake --preset debug && cmake --build --preset debug && ctest --preset debug
+
+# Linux / macOS: AddressSanitizer + UBSan, and ThreadSanitizer
+cmake --preset asan && cmake --build --preset asan --target autoremix_tests autoremix_plugin_tests && ctest --preset asan
+cmake --preset tsan && cmake --build --preset tsan --target autoremix_tests autoremix_plugin_tests && ctest --preset tsan
+```
+
+Tests tagged `[editor]` need a display. On a headless Linux box, run `xvfb-run -a ctest --preset debug`.
+CI runs the debug, ASan and TSan suites on every push.
+
+**Regenerate the README screenshots.** This needs a display and, for Demucs, the cached model:
+
+```bash
+cmake --build --preset debug --target autoremix_plugin_tests
+AUTOREMIX_DEMO_A=/path/song_a.wav AUTOREMIX_DEMO_B=/path/song_b.wav \
+  xvfb-run -a -s "-screen 0 1280x800x24" ./build-debug/tests/autoremix_plugin_tests "[.screenshots]"
+```
+
+Without `AUTOREMIX_DEMO_A` and `AUTOREMIX_DEMO_B`, the test synthesises two demo grooves. Demucs
+does not hear their synthetic lead and bass as voice and bass, so for screenshots, use real recordings.
+
+---
+
+## Known limitations
+
+- **Offline rendering only.** Remixes are rendered, not processed live. Previews are not synced to the host transport.
+- **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
+- **Save as Preset** in the style screen is disabled for now. To make your own styles, write JSON files (see [Custom presets](#custom-presets)).
+- **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, but the UI does not show them yet.
+- **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
+- **No host parameters yet.** Render settings are not automatable, and the plugin does not save its state with the DAW project.
+- **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
+- **Linux.** Downloading the Demucs model needs `libcurl4`, which most distros already include.
 
 ---
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE). Relicensing to AGPL-3.0-or-later is planned for v5.0.0, to match JUCE 8's AGPLv3 option.
 
-### Test-only dependencies (not shipped)
-
-| Dependency | Licence | Use |
+| Dependency | License | Use |
 |---|---|---|
-| [Catch2](https://github.com/catchorg/Catch2) v3.7.1 | BSL-1.0 | unit / regression test framework (`tests/`) |
+| [JUCE 8](https://juce.com) | AGPLv3 / commercial | Plugin framework |
+| [RubberBand](https://breakfastquay.com/rubberband/) | GPL-2.0+ | Time-stretch and pitch-shift |
+| [ONNX Runtime](https://onnxruntime.ai) | MIT | Demucs inference |
+| [htdemucs](https://github.com/facebookresearch/demucs) | MIT | Separation model (downloaded) |
+| [cpr](https://github.com/libcpr/cpr) / libcurl | MIT / curl | Model download |
+| [nlohmann/json](https://github.com/nlohmann/json) | MIT | Preset parsing |
+| [Catch2](https://github.com/catchorg/Catch2) v3.7.1 | BSL-1.0 | Tests only, not shipped |

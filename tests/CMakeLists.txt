@@ -8,6 +8,7 @@ add_executable(autoremix_tests
   test_preset_hardening.cpp
   test_job_runner.cpp
   test_clip_player.cpp
+  test_analysis.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

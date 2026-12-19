@@ -185,3 +185,37 @@ TEST_CASE("Closing the editor mid-analysis and mid-separation is safe and shutdo
     CAPTURE(ms);
     REQUIRE(ms < 5000 * kTimeScale);   // sanitizers run several times slower
 }
+
+TEST_CASE("Prepare Stems stays disabled until the file's analysis lands",
+          "[!shouldfail][editor][analysis][race]")
+{
+    REQUIRE_DISPLAY();
+    const double sr = 44100.0;
+    const auto track = write_wav(click_track(100.0, 2.0, sr), sr, "race_100");
+
+    autoremix::jobs::JobRunner runner;
+    ScreenContext ctx;
+    ctx.jobs = &runner;
+    std::atomic<bool> release { false };
+    ScreenEmpty::AnalyzeFn analyze = [&release](const juce::String&) {
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        autoremix::FileAnalysis fa;
+        fa.bpm = 100.0f;
+        fa.key = "Am";
+        return fa;
+    };
+    ScreenEmpty screen(ctx, analyze, [] {});
+    screen.setSize(960, 520);
+    auto* prepare = find_button(screen, "Prepare Stems >");
+    REQUIRE(prepare != nullptr);
+
+    screen.fileWasSelected(track);
+    pump(200);
+    CHECK_FALSE(prepare->isEnabled());              // analysis still running
+
+    release = true;
+    pump(3000);
+    CHECK(prepare->isEnabled());
+    CHECK(ctx.detected_bpm == 100.0f);
+    CHECK(ctx.detected_key == "Am");
+}

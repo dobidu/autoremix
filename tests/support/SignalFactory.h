@@ -115,6 +115,109 @@ inline juce::AudioBuffer<float> pink_noise(double seconds, double sr, uint32_t s
     return buf;
 }
 
+/** Drum-like pattern in 4/4: kick (decaying 55 Hz sine, 150 ms) on beats 1 and
+ *  3, snare (noise burst, 100 ms) on 2 and 4, closed hat (short noise, 25 ms,
+ *  -14 dB) on every eighth note. Deterministic (fixed LCG seed). */
+inline juce::AudioBuffer<float> drum_pattern(double bpm, double seconds, double sr,
+                                             int channels = 2)
+{
+    const int total = (int) std::llround(seconds * sr);
+    juce::AudioBuffer<float> buf(channels, total);
+    buf.clear();
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    uint32_t state = 0x1234567u;
+    auto noise = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return (float) (((double) (state >> 8) / (double) (1u << 24)) * 2.0 - 1.0);
+    };
+    auto add = [&](int at, int len, auto&& gen) {
+        for (int i = 0; i < len && at + i < total; ++i) {
+            const float v = gen(i);
+            for (int ch = 0; ch < channels; ++ch) buf.addSample(ch, at + i, v);
+        }
+    };
+    const double eighth = 30.0 / bpm * sr;
+    for (int64_t n = 0;; ++n) {
+        const int at = (int) std::llround((double) n * eighth);
+        if (at >= total) break;
+        const int64_t beat = n / 2;
+        const bool on_beat = (n % 2) == 0;
+        if (on_beat && (beat % 2) == 0) {                         // kick: beats 1, 3
+            const int len = (int) (0.150 * sr);
+            add(at, len, [&](int i) {
+                const double t = (double) i / sr;
+                return (float) (0.9 * std::exp(-t * 25.0) * std::sin(twoPi * 55.0 * t));
+            });
+        } else if (on_beat) {                                     // snare: beats 2, 4
+            const int len = (int) (0.100 * sr);
+            add(at, len, [&](int i) {
+                return 0.5f * std::exp(-(float) i / (float) (0.025 * sr)) * noise();
+            });
+        }
+        const int hl = (int) (0.025 * sr);                        // hat: every eighth
+        float prev = 0.0f;
+        add(at, hl, [&](int i) {
+            const float w = noise();
+            const float hp = w - prev;                            // crude high-pass
+            prev = w;
+            return 0.1f * std::exp(-(float) i / (float) (0.006 * sr)) * hp;
+        });
+    }
+    return buf;
+}
+
+/** One stereo sine segment for loudness tests: amplitude in dBFS (peak, per
+ *  channel) and duration in seconds. */
+struct SineSegment { double dbfs; double seconds; };
+
+/** Concatenated sine segments at `freq_hz` with a continuous phase: the EBU
+ *  Tech 3341 minimum-requirement signals are built from these. */
+inline juce::AudioBuffer<float> sine_segments(const std::vector<SineSegment>& segs, double sr,
+                                              double freq_hz = 1000.0, int channels = 2)
+{
+    int total = 0;
+    for (const auto& s : segs) total += (int) std::llround(s.seconds * sr);
+    juce::AudioBuffer<float> buf(channels, total);
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    int pos = 0;
+    for (const auto& s : segs) {
+        const int n = (int) std::llround(s.seconds * sr);
+        const double amp = std::pow(10.0, s.dbfs / 20.0);
+        for (int i = 0; i < n; ++i) {
+            const float v = (float) (amp * std::sin(twoPi * freq_hz * (double) (pos + i) / sr));
+            for (int ch = 0; ch < channels; ++ch) buf.setSample(ch, pos + i, v);
+        }
+        pos += n;
+    }
+    return buf;
+}
+
+/** Frequency of a MIDI note (A4 = 69 = 440 Hz). */
+inline double midi_hz(int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); }
+
+/** Sustained chord of MIDI notes, each with 3 decaying harmonics, so the
+ *  pitch-class content resembles an instrument rather than pure sines. */
+inline juce::AudioBuffer<float> triad(const std::vector<int>& midi_notes, double seconds,
+                                      double sr, float amp = 0.5f, int channels = 2)
+{
+    std::vector<double> freqs;
+    for (int n : midi_notes) freqs.push_back(midi_hz(n));
+    const int total = (int) std::llround(seconds * sr);
+    juce::AudioBuffer<float> buf(channels, total);
+    buf.clear();
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const double scale = (double) amp / (double) (freqs.size() * 2);
+    for (int i = 0; i < total; ++i) {
+        const double t = (double) i / sr;
+        double v = 0.0;
+        for (double f : freqs)
+            v += std::sin(twoPi * f * t) + 0.5 * std::sin(twoPi * 2 * f * t)
+               + 0.25 * std::sin(twoPi * 3 * f * t);
+        for (int ch = 0; ch < channels; ++ch) buf.setSample(ch, i, (float) (v * scale));
+    }
+    return buf;
+}
+
 /** Bytes of an ID3v2.3 tag holding one GEOB frame that ends right after the
  *  (empty) filename terminator, i.e. the frame has no description bytes at
  *  all. Reproduces REVIEW R-05 (description length underflow). */

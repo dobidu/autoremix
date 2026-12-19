@@ -102,9 +102,13 @@ struct SeparatorInfo {
 
 // --- Audio file analysis result ---
 struct FileAnalysis {
-    float       bpm          = 0.0f;
-    std::string key;
-    float       duration_sec = 0.0f;
+    float       bpm            = 0.0f;   // 0 = unknown (silence, no clear pulse)
+    float       bpm_confidence = 0.0f;   // 0..1
+    std::string key;                      // "" = unknown
+    float       key_confidence = 0.0f;   // 0..1
+    float       lufs           = 0.0f;   // integrated loudness (NaN if unmeasurable)
+    float       duration_sec   = 0.0f;
+    bool        loaded         = false;  // the file was decoded
     bool        valid() const { return bpm > 0.0f; }
 };
 

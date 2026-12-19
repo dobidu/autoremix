@@ -9,6 +9,8 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "dsp/NativeAnalysis.h"
+#include "dsp/NativePresetLoaders.h"
+#include "dsp/NativeRemixEngines.h"
 #include "SignalFactory.h"
 
 #include <algorithm>
@@ -19,8 +21,7 @@ namespace an = autoremix::dsp::analysis;
 
 namespace {
 
-/** Mono mix of a stereo test signal (the analysis entry points accept any
- *  channel count; tests feed both to keep the downmix path covered). */
+/** True if `got` is half or double the true tempo. */
 bool octave_error(double got, double truth)
 {
     return std::abs(got - truth * 0.5) < 2.0 || std::abs(got - truth * 2.0) < 2.0;
@@ -31,7 +32,7 @@ bool octave_error(double got, double truth)
 // ── Tempo ───────────────────────────────────────────────────────────────────
 
 TEST_CASE("R-20/R-21: tempo of click tracks is within 0.5 BPM with no octave error",
-          "[!shouldfail][analysis][tempo][R-20][R-21]")
+          "[analysis][tempo][R-20][R-21]")
 {
     const double sr  = GENERATE(44100.0, 48000.0);
     const double bpm = GENERATE(70.0, 90.0, 120.0, 125.0, 128.0, 140.0, 174.0);
@@ -43,7 +44,7 @@ TEST_CASE("R-20/R-21: tempo of click tracks is within 0.5 BPM with no octave err
 }
 
 TEST_CASE("R-20/R-21: tempo of a drum pattern is within 0.5 BPM with no octave error",
-          "[!shouldfail][analysis][tempo][R-20][R-21]")
+          "[analysis][tempo][R-20][R-21]")
 {
     const double sr  = GENERATE(44100.0, 48000.0);
     const double bpm = GENERATE(70.0, 90.0, 120.0, 125.0, 128.0, 140.0, 174.0);
@@ -54,27 +55,39 @@ TEST_CASE("R-20/R-21: tempo of a drum pattern is within 0.5 BPM with no octave e
     CHECK(std::abs(got - bpm) <= 0.5);
 }
 
-TEST_CASE("R-22: silence has no tempo", "[!shouldfail][analysis][tempo][R-22]")
+TEST_CASE("R-22: silence has no tempo", "[analysis][tempo][R-22]")
 {
     const double sr = 44100.0;
     const auto sig = silence(10.0, sr);
-    const double got = an::detect_bpm(sig, sr);
-    INFO("got=" << got);
-    CHECK(got != 200.0);
+    // The file analysis reports "unknown"; detect_bpm keeps a usable
+    // fallback for the engines.
+    const auto t = an::estimate_tempo(sig, sr);
+    CHECK(t.bpm == 0.0);
+    CHECK(t.confidence == 0.0);
+    CHECK(an::detect_bpm(sig, sr) == 120.0);
 }
 
 TEST_CASE("R-22: near-silent noise has no tempo", "[analysis][tempo][R-22]")
 {
     const double sr = 44100.0;
     const auto sig = pink_noise(10.0, sr, 7u, 0.00003f);        // ≈ −90 dBFS
-    const double got = an::detect_bpm(sig, sr);
-    INFO("got=" << got);
-    CHECK(got != 200.0);
+    const auto t = an::estimate_tempo(sig, sr);
+    CHECK(t.bpm == 0.0);
+    CHECK(t.confidence == 0.0);
+}
+
+TEST_CASE("R-20: tempo estimates carry a confidence", "[analysis][tempo][R-20]")
+{
+    const double sr = 44100.0;
+    const auto t = an::estimate_tempo(drum_pattern(128.0, 30.0, sr), sr);
+    INFO("bpm=" << t.bpm << " confidence=" << t.confidence);
+    CHECK(std::abs(t.bpm - 128.0) <= 0.5);
+    CHECK(t.confidence >= 0.5);
 }
 
 // ── Beat grid ───────────────────────────────────────────────────────────────
 
-TEST_CASE("R-21: the beat grid does not drift over 60 s", "[!shouldfail][analysis][beats][R-21]")
+TEST_CASE("R-21: the beat grid does not drift over 60 s", "[analysis][beats][R-21]")
 {
     const double sr = 44100.0, bpm = 120.0;
     const auto sig = click_track(bpm, 60.0, sr);
@@ -112,7 +125,7 @@ std::vector<LoudnessCase> ebu3341_cases()
 } // namespace
 
 TEST_CASE("R-23/R-35: integrated loudness matches EBU Tech 3341 at 44.1/48/96 kHz",
-          "[!shouldfail][analysis][loudness][R-23][R-35]")
+          "[analysis][loudness][R-23][R-35]")
 {
     const double sr = GENERATE(44100.0, 48000.0, 96000.0);
     for (const auto& c : ebu3341_cases()) {
@@ -123,7 +136,7 @@ TEST_CASE("R-23/R-35: integrated loudness matches EBU Tech 3341 at 44.1/48/96 kH
     }
 }
 
-TEST_CASE("R-35: loudness does not depend on the sample rate", "[!shouldfail][analysis][loudness][R-35]")
+TEST_CASE("R-35: loudness does not depend on the sample rate", "[analysis][loudness][R-35]")
 {
     const auto a = sine_segments({ { -20.0, 10.0 } }, 44100.0);
     const auto b = sine_segments({ { -20.0, 10.0 } }, 48000.0);
@@ -146,37 +159,99 @@ TEST_CASE("R-23: normalize_lufs lands on its target", "[analysis][loudness][R-23
 
 // ── Key ─────────────────────────────────────────────────────────────────────
 
-TEST_CASE("R-34: relative keys need no shift", "[!shouldfail][analysis][key][R-34]")
+TEST_CASE("R-34: relative keys need no shift", "[analysis][key][R-34]")
 {
     CHECK(an::semitone_delta("Am", "C") == 0);
     CHECK(an::semitone_delta("C", "Am") == 0);
     CHECK(an::semitone_delta("F#m", "A") == 0);
 }
 
-TEST_CASE("R-34: parallel keys use the root", "[!shouldfail][analysis][key][R-34]")
+TEST_CASE("R-34: parallel keys use the root", "[analysis][key][R-34]")
 {
     CHECK(an::semitone_delta("C", "Cm") == 0);
     CHECK(an::semitone_delta("C", "D") == 2);
     CHECK(an::semitone_delta("C", "A#") == -2);
 }
 
-TEST_CASE("R-34: a low triad is recognised", "[!shouldfail][analysis][key][R-34]")
+TEST_CASE("R-34: a low triad is recognised", "[analysis][key][R-34]")
 {
     const double sr = 44100.0;
     // C3-E3-G3 and A2-C3-E3: fundamentals below 370 Hz.
     const auto cmaj = triad({ 48, 52, 55 }, 8.0, sr);
     const auto amin = triad({ 45, 48, 52 }, 8.0, sr);
-    const auto kc = an::detect_key(cmaj, sr);
-    const auto ka = an::detect_key(amin, sr);
-    INFO("C triad -> " << kc << ", Am triad -> " << ka);
-    CHECK(kc == "C");
-    CHECK(ka == "Am");
+    const auto kc = an::estimate_key(cmaj, sr);
+    const auto ka = an::estimate_key(amin, sr);
+    INFO("C triad -> " << kc.key << " (" << kc.confidence << "), Am triad -> "
+                       << ka.key << " (" << ka.confidence << ")");
+    CHECK(kc.key == "C");
+    CHECK(ka.key == "Am");
+    CHECK(kc.confidence > 0.0);
+    CHECK(ka.confidence > 0.0);
 }
 
-TEST_CASE("R-34: silence has no key", "[!shouldfail][analysis][key][R-34]")
+TEST_CASE("R-34: silence has no key", "[analysis][key][R-34]")
 {
     const double sr = 44100.0;
-    const auto k = an::detect_key(silence(5.0, sr), sr);
-    INFO("got=" << k);
-    CHECK(k.empty());
+    const auto k = an::estimate_key(silence(5.0, sr), sr);
+    CHECK(k.key.empty());
+    CHECK(k.confidence == 0.0);
+    CHECK(an::detect_key(silence(5.0, sr), sr).empty());
+}
+
+// ── Engines still render with the new analysis (callers of detect_bpm) ─────
+
+
+namespace {
+
+double rms_db(const juce::AudioBuffer<float>& b)
+{
+    double s = 0.0; int64_t n = 0;
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i) {
+            const double v = b.getSample(c, i);
+            if (!std::isfinite(v)) return 999.0;
+            s += v * v; ++n;
+        }
+    return n > 0 && s > 0.0 ? 10.0 * std::log10(s / (double) n) : -300.0;
+}
+
+autoremix::dsp::separators::NativeStems test_stems(double sr)
+{
+    autoremix::dsp::separators::NativeStems st;
+    st.drums  = drum_pattern(100.0, 8.0, sr);
+    st.bass   = triad({ 33 }, 8.0, sr, 0.4f);
+    st.other  = triad({ 57, 60, 64 }, 8.0, sr, 0.3f);
+    st.vocals = triad({ 69 }, 8.0, sr, 0.2f);
+    return st;
+}
+
+} // namespace
+
+TEST_CASE("Engines render non-silent, finite audio with the new analysis",
+          "[analysis][engines]")
+{
+    namespace en = autoremix::dsp::engines;
+    const double sr = 44100.0;
+    const auto st = test_stems(sr);
+
+    en::RemixParams p;
+    p.tempo_factor = 0.8f; p.pitch_shift_semi = -2.0f; p.reverb_mix = 0.2f;
+    p.chop_interval_ms = 500.0f;
+    CHECK(rms_db(en::chopped_and_screwed(st, sr, p)) > -60.0);
+    CHECK(rms_db(en::chopped_and_screwed(st, sr, p)) < 10.0);
+    CHECK(rms_db(en::slowed_reverb(st, sr, p)) > -60.0);
+    CHECK(rms_db(en::slowed_reverb(st, sr, p)) < 10.0);
+    CHECK(rms_db(en::drum_and_bass(st, sr, p)) > -60.0);
+    CHECK(rms_db(en::drum_and_bass(st, sr, p)) < 10.0);
+
+    int chains = 0;
+    for (const auto& preset : autoremix::dsp::presets::load_remix_presets()) {
+        if (preset.engine != "effect_chain" || preset.effects.empty()) continue;
+        if (++chains > 3) break;
+        const auto out = en::process_effect_chain(st, preset.effects, preset.stem_mix, sr);
+        INFO("preset " << preset.id);
+        CHECK(rms_db(out) > -60.0);
+        CHECK(rms_db(out) < 10.0);
+    }
+    CHECK(chains > 0);
 }

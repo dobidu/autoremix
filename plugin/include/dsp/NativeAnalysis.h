@@ -4,19 +4,24 @@
 // Header-only port of sidecar/server/remix/analysis.py + parts of base.py.
 // All functions are inline so multiple TUs can include without ODR violations.
 //
-//   detect_bpm           (replaces librosa.beat.beat_track tempo output)
-//   detect_beats         (replaces librosa.beat.beat_track beat output)
+//   estimate_tempo       (BPM + confidence; 0 = unknown. Plan 34.5-04)
+//   detect_bpm           (engine tempo: estimate_tempo, 120 when unknown)
+//   detect_beats         (sample-accurate beat grid, no frame drift)
 //   detect_onsets        (replaces librosa.onset.onset_detect)
 //   detect_bars          (every Nth beat — port of analysis.detect_bars)
 //   detect_energy_gates  (RMS-threshold gating — port of analysis.detect_energy_gates)
-//   detect_key           (Krumhansl-Schmuckler chroma correlation)
-//   semitone_delta       (shortest signed semitone path, mode-ignored)
-//   normalize_lufs       (EBU R128 ITU-R BS.1770-4; in-place gain)
+//   estimate_key         (Krumhansl-Schmuckler + confidence; "" = unknown)
+//   detect_key           (key name only)
+//   semitone_delta       (shortest signed shift; relative/parallel keys = 0)
+//   integrated_loudness  (ITU-R BS.1770-4, K-weighting for any sample rate,
+//                         gating on mean-square power)
+//   normalize_lufs       (in-place gain to a loudness target)
 //
 // No external lib. Uses juce::dsp::FFT + WindowingFunction only.
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
@@ -49,16 +54,33 @@ inline constexpr std::array<float, 12> kMinorProfile = {
     2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f
 };
 
-// EBU R128 K-weighting biquads at 48 kHz (ITU-R BS.1770-4 reference).
-// Coefficients: [b0, b1, b2, a1, a2] with a0 normalized to 1.
-inline constexpr std::array<double, 5> kKPre = {
-    1.53512485958697, -2.69169618940638, 1.19839281085285,
-   -1.69065929318241, 0.73248077421585
-};
-inline constexpr std::array<double, 5> kKRlb = {
-    1.0, -2.0, 1.0,
-   -1.99004745483398, 0.99007225036621
-};
+// ITU-R BS.1770-4 K-weighting, derived for any sample rate (R-35): a high-
+// shelf pre-filter and the RLB high-pass, from their analogue prototypes via
+// the bilinear transform. At 48 kHz this reproduces the coefficients printed
+// in BS.1770-4 Annex 1. Coefficients: [b0, b1, b2, a1, a2], a0 = 1.
+struct KWeighting { std::array<double, 5> pre; std::array<double, 5> rlb; };
+
+inline KWeighting k_weighting(double sr)
+{
+    KWeighting k{};
+    {
+        const double f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+        const double K  = std::tan(juce::MathConstants<double>::pi * f0 / sr);
+        const double Vh = std::pow(10.0, G / 20.0);
+        const double Vb = std::pow(Vh, 0.4996667741545416);
+        const double a0 = 1.0 + K / Q + K * K;
+        k.pre = { (Vh + Vb * K / Q + K * K) / a0, 2.0 * (K * K - Vh) / a0,
+                  (Vh - Vb * K / Q + K * K) / a0, 2.0 * (K * K - 1.0) / a0,
+                  (1.0 - K / Q + K * K) / a0 };
+    }
+    {
+        const double f0 = 38.13547087602444, Q = 0.5003270373238773;
+        const double K  = std::tan(juce::MathConstants<double>::pi * f0 / sr);
+        const double a0 = 1.0 + K / Q + K * K;
+        k.rlb = { 1.0, -2.0, 1.0, 2.0 * (K * K - 1.0) / a0, (1.0 - K / Q + K * K) / a0 };
+    }
+    return k;
+}
 
 // ── CuePoint — Phase 34 ─────────────────────────────────────────────────────
 struct CuePoint {
@@ -213,41 +235,145 @@ struct Biquad {
 // Public API — rhythm
 // ───────────────────────────────────────────────────────────────────────────
 
-inline double detect_bpm(const juce::AudioBuffer<float>& audio, double sr)
+// ── Tempo (REVIEW R-20/R-21/R-22) ──────────────────────────────────────────
+//
+// estimate_tempo: onset-flux envelope → normalised autocorrelation.
+//  * Silence gate: RMS below −60 dBFS, or an envelope without periodicity,
+//    returns {0, 0}.
+//  * Octave choice: the pulse is the fastest ACF peak (50–210 BPM) whose
+//    normalised autocorrelation is at least 75 % of the strongest peak's.
+//    A steady beat correlates at every multiple of its period, so the
+//    strongest peak is often a half or quarter tempo (R-20).
+//  * Precision: the period is refined from the peak near k·period for the
+//    largest k that still correlates, with parabolic interpolation, so the
+//    result is not quantised to whole frames (R-21).
+//  * Confidence: 0..1 from the normalised ACF height at the chosen period.
+
+struct TempoEstimate {
+    double bpm        = 0.0;   // 0 = unknown
+    double confidence = 0.0;   // 0..1
+};
+
+inline double rms_dbfs(const std::vector<float>& mono)
 {
-    auto mono = to_mono(audio);
-    if ((int) mono.size() < kFftSize * 4) return 120.0;
-
-    auto mag = stft_magnitudes(mono, kFftSize, kHop);
-    auto env = onset_envelope(mag);
-    if (env.size() < 16) return 120.0;
-
-    // Mean-subtract before autocorrelation
-    const float mean = std::accumulate(env.begin(), env.end(), 0.0f) / (float) env.size();
-    for (auto& v : env) v -= mean;
-
-    // Lag range corresponds to 60–200 BPM in frame units
-    const double framesPerSec = sr / (double) kHop;
-    const int minLag = (int) std::floor(framesPerSec * 60.0 / 200.0);  // 200 BPM
-    const int maxLag = (int) std::ceil (framesPerSec * 60.0 /  60.0);  // 60  BPM
-
-    double bestLag = (double) minLag;
-    double bestVal = -1e30;
-    const int F = (int) env.size();
-    for (int lag = minLag; lag <= maxLag && lag < F; ++lag) {
-        double sum = 0.0;
-        for (int i = 0; i + lag < F; ++i)
-            sum += (double) env[(size_t) i] * (double) env[(size_t) (i + lag)];
-        if (sum > bestVal) { bestVal = sum; bestLag = lag; }
-    }
-
-    if (bestLag <= 0.0) return 120.0;
-    double bpm = framesPerSec * 60.0 / bestLag;
-    if (bpm < 60.0  || std::isnan(bpm)) bpm = 60.0;
-    if (bpm > 200.0) bpm = 200.0;
-    return bpm;
+    if (mono.empty()) return -300.0;
+    double s = 0.0;
+    for (float v : mono) s += (double) v * (double) v;
+    const double r = std::sqrt(s / (double) mono.size());
+    return r > 0.0 ? 20.0 * std::log10(r) : -300.0;
 }
 
+/** Parabolic peak position around integer index i of y (i-1, i, i+1 valid). */
+inline double parabolic_peak(const std::vector<double>& y, int i)
+{
+    if (i <= 0 || i + 1 >= (int) y.size()) return (double) i;
+    const double a = y[(size_t) (i - 1)], b = y[(size_t) i], c = y[(size_t) (i + 1)];
+    const double den = a - 2.0 * b + c;
+    if (std::abs(den) < 1e-12) return (double) i;
+    const double d = 0.5 * (a - c) / den;
+    return (double) i + std::clamp(d, -0.5, 0.5);
+}
+
+/** Onset envelope (spectral flux, mean removed) and the frame rate. */
+// Tempo envelope: log-compressed flux (γ = 100) over 0–1 kHz. Kick and snare
+// set the pulse; hats on every eighth would otherwise double slow tempos.
+// Tuned on tests/test_analysis.cpp: stable for γ 10–100 and 0.5–2 kHz.
+inline constexpr float kTempoLogGamma = 100.0f;
+inline constexpr float kTempoMaxHz    = 1000.0f;
+
+inline std::vector<float> tempo_envelope(const std::vector<float>& mono, float log_gamma,
+                                         double sr = 44100.0, float max_hz = 0.0f)
+{
+    auto mag = stft_magnitudes(mono, kFftSize, kHop);
+    if (max_hz > 0.0f && !mag.empty()) {
+        const size_t keep = std::min(mag[0].size(),
+                                     (size_t) std::ceil(max_hz * kFftSize / sr) + 1);
+        for (auto& frame : mag) frame.resize(keep);
+    }
+    if (log_gamma > 0.0f)
+        for (auto& frame : mag)
+            for (auto& m : frame) m = std::log1p(log_gamma * m);
+    auto env = onset_envelope(mag);
+    if (env.empty()) return env;
+    const float mean = std::accumulate(env.begin(), env.end(), 0.0f) / (float) env.size();
+    for (auto& v : env) v -= mean;
+    return env;
+}
+
+inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, double sr)
+{
+    TempoEstimate out;
+    auto mono = to_mono(audio);
+    if ((int) mono.size() < kFftSize * 4) return out;
+    if (rms_dbfs(mono) < -60.0) return out;                       // R-22
+
+    const auto env = tempo_envelope(mono, kTempoLogGamma, sr, kTempoMaxHz);
+    const int F = (int) env.size();
+    if (F < 16) return out;
+
+    const double fps    = sr / (double) kHop;
+    const int    minLag = std::max(2, (int) std::floor(fps * 60.0 / 210.0));
+    const int    maxLag = (int) std::ceil(fps * 60.0 / 50.0);
+    const int    acfLen = std::min(F - 1, maxLag * 8 + 2);
+
+    // Normalised ACF: unbiased (divide by overlap) and divided by r[0].
+    std::vector<double> r((size_t) acfLen + 1, 0.0);
+    for (int lag = 0; lag <= acfLen; ++lag) {
+        double s = 0.0;
+        for (int i = 0; i + lag < F; ++i)
+            s += (double) env[(size_t) i] * (double) env[(size_t) (i + lag)];
+        r[(size_t) lag] = s / (double) (F - lag);
+    }
+    const double r0 = r[0];
+    if (r0 <= 1e-12) return out;
+    for (auto& v : r) v /= r0;
+
+    // Local maxima in the search range.
+    std::vector<int> peaks;
+    for (int lag = minLag; lag <= maxLag && lag + 1 <= acfLen; ++lag)
+        if (r[(size_t) lag] > 0.0 && r[(size_t) lag] >= r[(size_t) (lag - 1)]
+            && r[(size_t) lag] >= r[(size_t) (lag + 1)])
+            peaks.push_back(lag);
+    if (peaks.empty()) return out;
+
+    double rmax = 0.0;
+    for (int p : peaks) rmax = std::max(rmax, r[(size_t) p]);
+    int lag = peaks.back();
+    for (int p : peaks)                                            // fastest first
+        if (r[(size_t) p] >= 0.75 * rmax) { lag = p; break; }
+
+    const double rho = r[(size_t) lag];
+    out.confidence = std::clamp((rho - 0.1) / 0.5, 0.0, 1.0);
+    if (out.confidence <= 0.0) return out;                         // no periodicity
+
+    // Refine: the peak near k·lag, largest k that still correlates.
+    double period = parabolic_peak(r, lag);
+    for (int k : { 2, 4, 8 }) {
+        const int centre = (int) std::lround(period * k);
+        if (centre + 3 > acfLen) break;
+        int best = centre;
+        for (int j = centre - 2; j <= centre + 2; ++j)
+            if (r[(size_t) j] > r[(size_t) best]) best = j;
+        if (r[(size_t) best] < 0.5 * rho) break;
+        period = parabolic_peak(r, best) / (double) k;
+    }
+
+    out.bpm = 60.0 * fps / period;
+    return out;
+}
+
+/** Tempo for the engines: never 0. Falls back to 120 BPM when the tempo is
+ *  unknown (silence, no periodicity). File analysis uses estimate_tempo and
+ *  reports "unknown" instead. */
+inline double detect_bpm(const juce::AudioBuffer<float>& audio, double sr)
+{
+    const auto t = estimate_tempo(audio, sr);
+    return t.confidence > 0.0 && t.bpm > 0.0 ? t.bpm : 120.0;
+}
+
+// Beat grid (R-21): beats are placed at phase + k·period in seconds (double),
+// then snapped to the envelope peak within ±50 ms with sub-frame refinement.
+// Whole-frame strides are never accumulated, so the grid does not drift.
 inline std::vector<double>
 detect_beats(const juce::AudioBuffer<float>& audio, double sr)
 {
@@ -255,33 +381,45 @@ detect_beats(const juce::AudioBuffer<float>& audio, double sr)
     const int N = (int) mono.size();
     if (N < kFftSize * 4) return {0.0};
 
-    auto mag = stft_magnitudes(mono, kFftSize, kHop);
-    auto env = onset_envelope(mag);
+    const auto env = tempo_envelope(mono, 0.0f);                  // linear: stable onset timing
     if (env.size() < 8) return {0.0};
+    const int F = (int) env.size();
 
-    const double bpm           = detect_bpm(audio, sr);
-    const double secondsPerBeat = 60.0 / bpm;
-    const int    framesPerSec  = (int) std::round(sr / (double) kHop);
-    const int    beatStride    = std::max(1, (int) std::round(secondsPerBeat * framesPerSec));
+    const double bpm    = detect_bpm(audio, sr);
+    const double fps    = sr / (double) kHop;
+    const double period = 60.0 / bpm * fps;                        // frames, fractional
+    // The linear flux of frame f peaks for an onset near the window centre,
+    // i.e. at sample f·hop + fftSize/2 (measured on click and drum tests:
+    // error ≤ 8 ms over 60 s).
+    const double offsetSec = (double) (kFftSize / 2) / sr;
 
-    // Phase: pick the strongest peak in the first 2 seconds of envelope
-    const int windowEnd = std::min((int) env.size(), framesPerSec * 2);
-    int   phase = 0;
-    float peak  = -1.0f;
-    for (int i = 0; i < windowEnd; ++i)
-        if (env[(size_t) i] > peak) { peak = env[(size_t) i]; phase = i; }
+    // Phase: the offset in [0, period) whose comb sum over the envelope is largest.
+    double bestPhase = 0.0, bestSum = -1e300;
+    const int steps = std::max(1, (int) std::ceil(period));
+    for (int s = 0; s < steps; ++s) {
+        const double ph = (double) s;
+        double sum = 0.0;
+        for (double t = ph; t < (double) F; t += period)
+            sum += (double) env[(size_t) std::lround(std::min(t, (double) (F - 1)))];
+        if (sum > bestSum) { bestSum = sum; bestPhase = ph; }
+    }
 
-    // Snap each predicted beat to nearest local peak within ±50ms
-    const int snapRadius = std::max(1, (int) std::round(0.05 * (double) framesPerSec));
+    std::vector<double> envd(env.begin(), env.end());
+    const int snap = std::max(1, (int) std::round(0.05 * fps));
     std::vector<double> beats;
-    for (int idx = phase; idx < (int) env.size(); idx += beatStride) {
-        const int lo = std::max(0, idx - snapRadius);
-        const int hi = std::min((int) env.size() - 1, idx + snapRadius);
-        int   bestIdx = idx;
-        float bestVal = env[(size_t) idx];
+    for (int64_t k = 0;; ++k) {
+        const double pred = bestPhase + (double) k * period;
+        if (pred > (double) (F - 1)) break;
+        const int c  = (int) std::lround(pred);
+        const int lo = std::max(1, c - snap), hi = std::min(F - 2, c + snap);
+        int bi = std::clamp(c, 0, F - 1);
         for (int j = lo; j <= hi; ++j)
-            if (env[(size_t) j] > bestVal) { bestVal = env[(size_t) j]; bestIdx = j; }
-        beats.push_back((double) bestIdx * (double) kHop / sr);
+            if (envd[(size_t) j] > envd[(size_t) bi]) bi = j;
+        const bool isPeak = bi > 0 && bi < F - 1 && envd[(size_t) bi] > 0.0
+                         && envd[(size_t) bi] >= envd[(size_t) (bi - 1)]
+                         && envd[(size_t) bi] >= envd[(size_t) (bi + 1)];
+        const double frame = isPeak ? parabolic_peak(envd, bi) : pred;
+        beats.push_back(std::max(0.0, frame * (double) kHop / sr + offsetSec));
     }
     if (beats.empty()) beats.push_back(0.0);
     return beats;
@@ -335,38 +473,34 @@ detect_bars(const juce::AudioBuffer<float>& audio, double sr,
 // Public API — tonal
 // ───────────────────────────────────────────────────────────────────────────
 
+// Chroma for key detection (R-34): a 16384-point FFT (hop 4096) resolves
+// semitones down to ≈55 Hz; only 55–2000 Hz contributes. Returns an L1-
+// normalised 12-bin vector, all zeros for silence.
 inline std::array<float, 12>
 chroma_vector(const juce::AudioBuffer<float>& audio, double sr)
 {
+    constexpr int kChromaFft = 16384, kChromaHop = 4096;
     auto mono = to_mono(audio);
     std::array<float, 12> chroma{};
-    if ((int) mono.size() < kFftSize) return chroma;
+    if ((int) mono.size() < kChromaFft) return chroma;
 
-    auto mag = stft_magnitudes(mono, kFftSize, kHop);
+    auto mag = stft_magnitudes(mono, kChromaFft, kChromaHop);
     if (mag.empty()) return chroma;
 
-    const int  bins      = (int) mag[0].size();
-    const auto fft       = (double) kFftSize;
-    const auto refA4     = 440.0;
-
-    // Precompute bin → pitch class
+    const int bins = (int) mag[0].size();
     std::vector<int> binToPc((size_t) bins, -1);
-    for (int b = 1; b < bins; ++b) {  // skip DC
-        const double freq = (double) b * sr / fft;
-        if (freq <= 0.0) continue;
-        const double midi = 69.0 + 12.0 * std::log2(freq / refA4);
-        if (midi < 0.0 || midi > 127.0) continue;
-        const int pc = ((int) std::lround(midi) % 12 + 12) % 12;
-        binToPc[(size_t) b] = pc;
+    for (int b = 1; b < bins; ++b) {
+        const double freq = (double) b * sr / (double) kChromaFft;
+        if (freq < 55.0 || freq > 2000.0) continue;
+        const double midi = 69.0 + 12.0 * std::log2(freq / 440.0);
+        binToPc[(size_t) b] = ((int) std::lround(midi) % 12 + 12) % 12;
     }
 
     for (const auto& frame : mag)
-        for (int b = 1; b < bins; ++b) {
-            const int pc = binToPc[(size_t) b];
-            if (pc >= 0) chroma[(size_t) pc] += frame[(size_t) b];
-        }
+        for (int b = 1; b < bins; ++b)
+            if (const int pc = binToPc[(size_t) b]; pc >= 0)
+                chroma[(size_t) pc] += frame[(size_t) b] * frame[(size_t) b];   // energy
 
-    // L1 normalize
     float sum = 0.0f;
     for (float v : chroma) sum += v;
     if (sum > 1e-9f)
@@ -374,58 +508,106 @@ chroma_vector(const juce::AudioBuffer<float>& audio, double sr)
     return chroma;
 }
 
-inline std::string
-detect_key(const juce::AudioBuffer<float>& audio, double sr)
+struct KeyEstimate {
+    std::string key;           // "C", "Am", ... ; empty = unknown
+    double      confidence = 0.0;   // 0..1
+};
+
+/** Krumhansl-Schmuckler key estimate with an energy gate (silence → no key)
+ *  and a confidence: the margin between the best key and the best different
+ *  key, scaled to 0..1. */
+inline KeyEstimate estimate_key(const juce::AudioBuffer<float>& audio, double sr)
 {
-    auto chroma = chroma_vector(audio, sr);
+    KeyEstimate out;
+    if (rms_dbfs(to_mono(audio)) < -60.0) return out;
+
+    const auto chroma = chroma_vector(audio, sr);
+    float total = 0.0f;
+    for (float v : chroma) total += v;
+    if (total <= 0.0f) return out;
 
     auto correlate = [](const std::array<float, 12>& a, const std::array<float, 12>& b) {
-        // Pearson correlation
         float ma = 0.0f, mb = 0.0f;
         for (size_t i = 0; i < 12; ++i) { ma += a[i]; mb += b[i]; }
         ma /= 12.0f; mb /= 12.0f;
         float num = 0.0f, da = 0.0f, db = 0.0f;
         for (size_t i = 0; i < 12; ++i) {
-            const float da_i = a[i] - ma;
-            const float db_i = b[i] - mb;
-            num += da_i * db_i;
-            da  += da_i * da_i;
-            db  += db_i * db_i;
+            const float x = a[i] - ma, y = b[i] - mb;
+            num += x * y; da += x * x; db += y * y;
         }
         const float den = std::sqrt(da * db);
         return den > 1e-9f ? num / den : -1.0f;
     };
 
-    float       bestCorr = -1e9f;
-    std::string bestKey  = "C";
+    float best = -2.0f, second = -2.0f;
+    std::string bestKey;
     for (int root = 0; root < 12; ++root) {
-        std::array<float, 12> shiftedMajor{};
-        std::array<float, 12> shiftedMinor{};
+        std::array<float, 12> maj{}, min{};
         for (int i = 0; i < 12; ++i) {
-            shiftedMajor[(size_t) ((i + root) % 12)] = kMajorProfile[(size_t) i];
-            shiftedMinor[(size_t) ((i + root) % 12)] = kMinorProfile[(size_t) i];
+            maj[(size_t) ((i + root) % 12)] = kMajorProfile[(size_t) i];
+            min[(size_t) ((i + root) % 12)] = kMinorProfile[(size_t) i];
         }
-        const float cM = correlate(chroma, shiftedMajor);
-        const float cm = correlate(chroma, shiftedMinor);
-        if (cM > bestCorr) { bestCorr = cM; bestKey = kNoteNames[(size_t) root]; }
-        if (cm > bestCorr) { bestCorr = cm; bestKey = std::string(kNoteNames[(size_t) root]) + "m"; }
+        const std::pair<float, std::string> cands[2] = {
+            { correlate(chroma, maj), kNoteNames[(size_t) root] },
+            { correlate(chroma, min), std::string(kNoteNames[(size_t) root]) + "m" } };
+        for (const auto& [c, name] : cands) {
+            if (c > best) { second = best; best = c; bestKey = name; }
+            else if (c > second) { second = c; }
+        }
     }
-    return bestKey;
+    if (best <= 0.0f) return out;
+    out.key        = bestKey;
+    out.confidence = std::clamp((double) (best - second) / 0.2, 0.0, 1.0);
+    if (out.confidence <= 0.0) out.confidence = 0.01;              // a tie is still a key
+    return out;
 }
 
+/** Key name for the engines and the UI ("" when unknown). */
+inline std::string
+detect_key(const juce::AudioBuffer<float>& audio, double sr)
+{
+    return estimate_key(audio, sr).key;
+}
+
+/** Root pitch class (0..11) and mode of a key name such as "C", "F#m",
+ *  "Bb", "A#m". Accepts sharp and flat spellings. Returns false if unknown. */
+inline bool parse_key(const std::string& k, int& root, bool& minor)
+{
+    if (k.empty()) return false;
+    std::string s = k;
+    minor = false;
+    if (s.size() > 1 && s.back() == 'm') { minor = true; s.pop_back(); }
+    static const std::array<int, 7> natural = { 9, 11, 0, 2, 4, 5, 7 };   // A..G
+    const char l = (char) std::toupper((unsigned char) s[0]);
+    if (l < 'A' || l > 'G') return false;
+    int pc = natural[(size_t) (l - 'A')];
+    for (size_t i = 1; i < s.size(); ++i) {
+        if (s[i] == '#') ++pc;
+        else if (s[i] == 'b') --pc;
+        else return false;
+    }
+    root = ((pc % 12) + 12) % 12;
+    return true;
+}
+
+/** Shortest signed semitone shift (−5..+6) that takes `key_from` to `key_to`,
+ *  mode-aware (R-34):
+ *   - relative keys (Am ↔ C) share their notes: 0;
+ *   - parallel keys (C ↔ Cm) keep the written root: 0;
+ *   - otherwise a minor key is replaced by its relative major (root + 3)
+ *     and the roots are compared.
+ *  Unknown keys give 0. */
 inline int semitone_delta(const std::string& key_from, const std::string& key_to)
 {
-    auto rootIndex = [](const std::string& k) -> int {
-        std::string s = k;
-        if (s.size() > 1 && s.back() == 'm') s.pop_back();
-        for (int i = 0; i < 12; ++i)
-            if (s == kNoteNames[(size_t) i]) return i;
-        return -1;
-    };
-    const int src = rootIndex(key_from);
-    const int dst = rootIndex(key_to);
-    if (src < 0 || dst < 0) return 0;
-    int raw = ((dst - src) % 12 + 12) % 12;  // 0..11
+    int rf = 0, rt = 0;
+    bool mf = false, mt = false;
+    if (!parse_key(key_from, rf, mf) || !parse_key(key_to, rt, mt)) return 0;
+    if (mf != mt) {
+        if (rf == rt) return 0;                                   // parallel
+        if (mf) rf = (rf + 3) % 12;                               // to relative major
+        if (mt) rt = (rt + 3) % 12;
+    }
+    int raw = ((rt - rf) % 12 + 12) % 12;
     if (raw > 6) raw -= 12;
     return raw;
 }
@@ -490,7 +672,8 @@ inline double integrated_loudness(const juce::AudioBuffer<float>& audio, double 
     std::vector<Biquad> pre, rlb;
     pre.reserve((size_t) ch);
     rlb.reserve((size_t) ch);
-    for (int c = 0; c < ch; ++c) { pre.emplace_back(kKPre); rlb.emplace_back(kKRlb); }
+    const auto kw = k_weighting(sr);
+    for (int c = 0; c < ch; ++c) { pre.emplace_back(kw.pre); rlb.emplace_back(kw.rlb); }
 
     // Apply K-weighting in place to a working copy
     std::vector<std::vector<float>> w((size_t) ch, std::vector<float>((size_t) N, 0.0f));
@@ -508,40 +691,37 @@ inline double integrated_loudness(const juce::AudioBuffer<float>& audio, double 
 
     // Channel weights: mono/stereo = 1.0; surround channels would have ITU
     // weights, but we only support stereo.
-    std::vector<double> blockLoudness;
-    blockLoudness.reserve((size_t) nWindows);
+    // Block mean-square power, summed over channels (G = 1 for L/R).
+    std::vector<double> blockPower;
+    blockPower.reserve((size_t) std::max(nWindows, 0));
     for (int b = 0; b < nWindows; ++b) {
         const int start = b * hop;
-        double meanSq = 0.0;
+        double z = 0.0;
         for (int c = 0; c < ch; ++c) {
             double sumSq = 0.0;
             for (int i = 0; i < windowSamples; ++i) {
                 const double x = (double) w[(size_t) c][(size_t) (start + i)];
                 sumSq += x * x;
             }
-            meanSq += sumSq / (double) windowSamples;
+            z += sumSq / (double) windowSamples;
         }
-        if (meanSq > 0.0)
-            blockLoudness.push_back(-0.691 + 10.0 * std::log10(meanSq));
+        blockPower.push_back(z);
     }
-    if (blockLoudness.empty()) return std::nan("");
 
-    // Absolute gate: keep blocks >= -70 LUFS
-    std::vector<double> kept;
-    for (double l : blockLoudness) if (l >= -70.0) kept.push_back(l);
-    if (kept.empty()) return std::nan("");
-
-    auto meanOf = [](const std::vector<double>& v) {
-        double s = 0.0; for (double x : v) s += x; return s / (double) v.size();
+    // Gating averages POWER, never dB values (R-23).
+    auto loudnessOf = [](double z) { return -0.691 + 10.0 * std::log10(z); };
+    auto meanPower  = [&](double threshold_lufs) {
+        double s = 0.0; int n = 0;
+        for (double z : blockPower)
+            if (z > 0.0 && loudnessOf(z) > threshold_lufs) { s += z; ++n; }
+        return n > 0 ? s / (double) n : 0.0;
     };
-    const double absMean = meanOf(kept);
 
-    // Relative gate: keep blocks >= (absMean - 10)
-    std::vector<double> kept2;
-    const double relThr = absMean - 10.0;
-    for (double l : kept) if (l >= relThr) kept2.push_back(l);
-    if (kept2.empty()) return absMean;
-    return meanOf(kept2);
+    const double absPower = meanPower(-70.0);                     // absolute gate
+    if (absPower <= 0.0) return std::nan("");
+    const double relThreshold = loudnessOf(absPower) - 10.0;      // relative gate
+    const double gated = meanPower(std::max(-70.0, relThreshold));
+    return gated > 0.0 ? loudnessOf(gated) : loudnessOf(absPower);
 }
 
 inline void

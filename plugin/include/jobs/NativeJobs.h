@@ -136,10 +136,17 @@ inline autoremix::FileAnalysis analyze_file(juce::AudioFormatManager& fmt, const
     autoremix::FileAnalysis fa;
     auto [buf, sr] = io::load_audio(fmt, juce::File(path));
     if (buf.getNumSamples() == 0 || sr <= 0.0) return fa;
+    namespace an = autoremix::dsp::analysis;
     auto mono = io::to_mono(buf);
-    fa.bpm          = static_cast<float>(autoremix::dsp::analysis::detect_bpm(mono, sr));
-    fa.key          = autoremix::dsp::analysis::detect_key(mono, sr);
-    fa.duration_sec = static_cast<float>(buf.getNumSamples() / sr);
+    const auto tempo = an::estimate_tempo(mono, sr);      // bpm 0 = unknown
+    const auto key   = an::estimate_key(mono, sr);        // ""  = unknown
+    fa.bpm            = static_cast<float>(tempo.bpm);
+    fa.bpm_confidence = static_cast<float>(tempo.confidence);
+    fa.key            = key.key;
+    fa.key_confidence = static_cast<float>(key.confidence);
+    fa.lufs           = static_cast<float>(an::integrated_loudness(buf, sr));
+    fa.duration_sec   = static_cast<float>(buf.getNumSamples() / sr);
+    fa.loaded         = true;
     return fa;
 }
 

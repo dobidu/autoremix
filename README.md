@@ -100,8 +100,9 @@ Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF
 
 ![Drop zone](docs/screenshots/01_drop.png)
 
-AutoRemix analyses the file in the background. It shows the waveform, BPM and key.
-Pick a separator in the header, then click **Prepare Stems >**.
+AutoRemix analyses the file in the background. It shows the waveform, BPM and key;
+a value it can't detect shows as `--`. **Prepare Stems >** turns on once the analysis is done.
+Pick a separator in the header, then click it.
 
 ![File loaded and analysed](docs/screenshots/02_loaded.png)
 

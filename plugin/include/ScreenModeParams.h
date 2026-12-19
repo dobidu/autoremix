@@ -120,7 +120,9 @@ public:
             preset_combo_.setSelectedItemIndex(ctx_.selected_preset_idx,
                                                juce::dontSendNotification);
 
-        source_bpm_lbl_.setText("Source: " + juce::String(ctx_.detected_bpm, 1) + " BPM",
+        source_bpm_lbl_.setText(ctx_.detected_bpm > 0.0f
+                                    ? "Source: " + juce::String(ctx_.detected_bpm, 1) + " BPM"
+                                    : juce::String("Source: -- BPM (120 assumed)"),
                                 juce::dontSendNotification);
         bpm_slider_       .setValue(ctx_.target_bpm, juce::dontSendNotification);
         pitch_slider_     .setValue(ctx_.pitch_semi,  juce::dontSendNotification);
@@ -194,7 +196,8 @@ private:
         if (idx < 0 || idx >= (int)ctx_.presets.size()) return;
         ctx_.selected_preset_idx = idx;
         const auto& p = ctx_.presets[(size_t)idx].default_params;
-        float targetBpm = ctx_.detected_bpm * p.tempo_factor;
+        const float srcBpm = ctx_.detected_bpm > 0.0f ? ctx_.detected_bpm : 120.0f;
+        float targetBpm = srcBpm * p.tempo_factor;
         targetBpm = juce::jlimit(40.0f, 200.0f, targetBpm);
         ctx_.target_bpm = targetBpm;
         ctx_.pitch_semi = p.pitch_shift_semi;

@@ -180,7 +180,8 @@ public:
         a_header_lbl_.setText(juce::String::fromUTF8("TRACK A \xC2\xB7 ")
                                   + filenameOf(ctx_.file_path),
                               juce::dontSendNotification);
-        a_info_lbl_.setText("BPM " + juce::String(ctx_.detected_bpm, 1)
+        a_info_lbl_.setText("BPM " + (ctx_.detected_bpm > 0.0f ? juce::String(ctx_.detected_bpm, 1)
+                                                                : juce::String("--"))
                             + "   KEY " + (ctx_.detected_key.isEmpty()
                                            ? juce::String("--") : ctx_.detected_key),
                             juce::dontSendNotification);
@@ -195,7 +196,7 @@ public:
 
         target_bpm_slider_.setValue(
             ctx_.mashup_target_bpm > 0.0f ? ctx_.mashup_target_bpm
-                                          : ctx_.detected_bpm,
+                                          : (ctx_.detected_bpm > 0.0f ? ctx_.detected_bpm : 120.0f),
             juce::dontSendNotification);
         ctx_.mashup_target_bpm = (float)target_bpm_slider_.getValue();
 

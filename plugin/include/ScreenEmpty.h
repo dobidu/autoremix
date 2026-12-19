@@ -54,7 +54,10 @@ public:
             juce::File f(ctx_.file_path);
             if (f.existsAsFile())
                 thumbnail_.setSource(new juce::FileInputSource(f));
-            prepare_btn_.setEnabled(true);
+            // An analysis cancelled by leaving the screen starts again; an
+            // analysed file is not analysed twice.
+            if (analysing_ && analysis_interrupted_) runAnalysis();
+            prepare_btn_.setEnabled(!analysing_);
         } else {
             prepare_btn_.setEnabled(false);
         }
@@ -65,15 +68,19 @@ public:
     void onExit() override
     {
         if (cancel_analysis_token_) cancel_analysis_token_->store(true);
+        analysis_interrupted_ = analysing_;
     }
 
     void fileWasSelected(const juce::File& f)
     {
         ctx_.file_path    = f.getFullPathName();
-        ctx_.detected_bpm = 120.0f;
+        ctx_.detected_bpm = 0.0f;                 // unknown until the analysis lands
         ctx_.detected_key = {};
         thumbnail_.setSource(new juce::FileInputSource(f));
-        prepare_btn_.setEnabled(true);
+        // Separation needs the file's tempo and key (remix target BPM, mashup
+        // alignment): wait for the analysis before allowing it.
+        analysing_ = true;
+        prepare_btn_.setEnabled(false);
         updateAnalysisLabel();
         repaint();
         runAnalysis();
@@ -274,8 +281,10 @@ private:
     void updateAnalysisLabel()
     {
         if (ctx_.file_path.isEmpty()) { analysis_text_ = {}; return; }
-        juce::String txt = juce::String(ctx_.detected_bpm, 1) + " BPM";
-        txt += ctx_.detected_key.isNotEmpty() ? ("  |  " + ctx_.detected_key) : "  |  ?";
+        if (analysing_) { analysis_text_ = "Analyzing..."; return; }
+        juce::String txt = ctx_.detected_bpm > 0.0f ? juce::String(ctx_.detected_bpm, 1) + " BPM"
+                                                    : juce::String("-- BPM");
+        txt += "  |  " + (ctx_.detected_key.isNotEmpty() ? ctx_.detected_key : juce::String("--"));
         analysis_text_ = txt;
     }
 
@@ -344,9 +353,13 @@ private:
         // Message thread, only while this screen is alive, and only for the
         // most recent file.
         auto done = [this, job_id](AnalysisOutcome out, bool cancelled) {
-            if (cancelled || job_id != analysis_job_id_) return;
-            ctx_.detected_bpm   = out.info.valid() ? out.info.bpm : 120.0f;
-            ctx_.detected_key   = out.info.valid() ? juce::String(out.info.key) : juce::String();
+            if (cancelled || job_id != analysis_job_id_) return;  // a newer job owns the UI
+            analysing_            = false;
+            analysis_interrupted_ = false;
+            ctx_.detected_bpm   = out.info.bpm > 0.0f ? out.info.bpm : 0.0f;   // 0 = unknown
+            ctx_.detected_key   = juce::String(out.info.key);
+            // A failed or inconclusive analysis still lets the user go on.
+            prepare_btn_.setEnabled(true);
             ctx_.song_structure = std::move(out.structure);
             loadAndMergeCues();
             updateAnalysisLabel();
@@ -372,6 +385,8 @@ private:
 
     juce::String       analysis_text_;
     bool               drag_over_ = false;
+    bool               analysing_ = false;              // the current file's analysis runs
+    bool               analysis_interrupted_ = false;   // cancelled by leaving the screen
     autoremix::jobs::CancelToken cancel_analysis_token_;
     uint64_t                     analysis_job_id_ = 0;
     autoremix::jobs::Lifetime    alive_ = autoremix::jobs::make_lifetime();

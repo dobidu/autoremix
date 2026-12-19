@@ -412,9 +412,9 @@ private:
     void startRender()
     {
         autoremix::RemixParams params;
-        params.tempo_factor     = (ctx_.detected_bpm > 0.0f)
-                                  ? (ctx_.target_bpm / ctx_.detected_bpm)
-                                  : 1.0f;
+        // Unknown source tempo: 120 BPM is assumed, as ScreenModeParams shows.
+        const float source_bpm  = (ctx_.detected_bpm > 0.0f) ? ctx_.detected_bpm : 120.0f;
+        params.tempo_factor     = (ctx_.target_bpm > 0.0f) ? (ctx_.target_bpm / source_bpm) : 1.0f;
         params.pitch_shift_semi = ctx_.pitch_semi;
         params.reverb_mix       = ctx_.reverb_mix;
         params.chop_interval_ms = (ctx_.target_bpm > 0.0f)

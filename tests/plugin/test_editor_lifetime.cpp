@@ -187,7 +187,7 @@ TEST_CASE("Closing the editor mid-analysis and mid-separation is safe and shutdo
 }
 
 TEST_CASE("Prepare Stems stays disabled until the file's analysis lands",
-          "[!shouldfail][editor][analysis][race]")
+          "[editor][analysis][race]")
 {
     REQUIRE_DISPLAY();
     const double sr = 44100.0;
@@ -218,4 +218,79 @@ TEST_CASE("Prepare Stems stays disabled until the file's analysis lands",
     CHECK(prepare->isEnabled());
     CHECK(ctx.detected_bpm == 100.0f);
     CHECK(ctx.detected_key == "Am");
+}
+
+TEST_CASE("Only the newest file's analysis enables Prepare Stems",
+          "[editor][analysis][race]")
+{
+    REQUIRE_DISPLAY();
+    const double sr = 44100.0;
+    const auto first  = write_wav(click_track(90.0, 2.0, sr), sr, "race_first");
+    const auto second = write_wav(click_track(128.0, 2.0, sr), sr, "race_second");
+
+    autoremix::jobs::JobRunner runner;
+    ScreenContext ctx;
+    ctx.jobs = &runner;
+    std::atomic<bool> release_second { false };
+    ScreenEmpty::AnalyzeFn analyze = [&](const juce::String& path) {
+        autoremix::FileAnalysis fa;
+        if (juce::File(path) == second) {
+            while (!release_second.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            fa.bpm = 128.0f;
+        } else {
+            fa.bpm = 90.0f;                         // the older file finishes first
+        }
+        fa.key = "C";
+        return fa;
+    };
+    ScreenEmpty screen(ctx, analyze, [] {});
+    screen.setSize(960, 520);
+    auto* prepare = find_button(screen, "Prepare Stems >");
+    REQUIRE(prepare != nullptr);
+
+    screen.fileWasSelected(first);
+    screen.fileWasSelected(second);
+    pump(500);                                      // first file's result arrives and is dropped
+    CHECK_FALSE(prepare->isEnabled());
+    CHECK(ctx.detected_bpm == 0.0f);
+
+    release_second = true;
+    pump(3000);
+    CHECK(prepare->isEnabled());
+    CHECK(ctx.detected_bpm == 128.0f);
+}
+
+TEST_CASE("An unknown tempo still enables Prepare Stems and is not re-analysed on return",
+          "[editor][analysis][race]")
+{
+    REQUIRE_DISPLAY();
+    const double sr = 44100.0;
+    const auto track = write_wav(silence(2.0, sr), sr, "race_silence");
+
+    autoremix::jobs::JobRunner runner;
+    ScreenContext ctx;
+    ctx.jobs = &runner;
+    std::atomic<int> calls { 0 };
+    ScreenEmpty::AnalyzeFn analyze = [&calls](const juce::String&) {
+        ++calls;
+        autoremix::FileAnalysis fa;             // bpm 0, key "": unknown
+        fa.loaded = true;
+        return fa;
+    };
+    ScreenEmpty screen(ctx, analyze, [] {});
+    screen.setSize(960, 520);
+    auto* prepare = find_button(screen, "Prepare Stems >");
+    REQUIRE(prepare != nullptr);
+
+    screen.fileWasSelected(track);
+    pump(2000);
+    CHECK(prepare->isEnabled());
+    CHECK(ctx.detected_bpm == 0.0f);
+    CHECK(ctx.detected_key.isEmpty());
+
+    screen.onExit();
+    screen.onEnter();
+    pump(500);
+    CHECK(prepare->isEnabled());
+    CHECK(calls.load() == 1);
 }

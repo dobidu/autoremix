@@ -6,7 +6,8 @@ namespace autoremix {
 
 /**
  * Abstract interface for stem separation backends.
- * Implementations: SpleeterSeparator, AlgorithmicSeparator, DemucseSeparator, ...
+ * Implementations: AlgorithmicSeparator (registry stub). The native separators
+ * live in dsp/NativeAlgorithmicSeparator.h and dsp/NativeDemucsSeparator.h.
  *
  * Thread safety: process() may be called from a background thread.
  * Never call from the audio thread.

@@ -11,7 +11,7 @@
 //
 // User presets are read from the cross-platform user config dir:
 //   Linux:   ~/.config/autoremix/{modes,mashup}
-//   macOS:   ~/Library/Application Support/autoremix/{modes,mashup}
+//   macOS:   ~/Library/autoremix/{modes,mashup}
 //   Windows: %APPDATA%\autoremix\{modes,mashup}
 //
 // User JSONs override built-ins on id collision (later wins).

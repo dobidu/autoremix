@@ -8,7 +8,7 @@
 //
 // User sample directory (cross-platform):
 //   Linux:   ~/.config/autoremix/samples/
-//   macOS:   ~/Library/Application Support/autoremix/samples/
+//   macOS:   ~/Library/autoremix/samples/
 //   Windows: %APPDATA%\autoremix\samples\
 // ─────────────────────────────────────────────────────────────────────────────
 

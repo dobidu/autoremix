@@ -1,11 +1,11 @@
 # AutoRemix
 
 > Stem-based remix and mashup plugin: **VST3 · AU · LV2 · Standalone**.
-> Native C++20 on JUCE 8. Single binary, no Python, no external runtime.
+> Native C++20 on JUCE 8. No Python. Each plugin bundle carries its own ONNX Runtime library.
 
 [![CI](https://github.com/dobidu/autoremix/actions/workflows/ci.yml/badge.svg)](https://github.com/dobidu/autoremix/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dobidu/autoremix)](https://github.com/dobidu/autoremix/releases)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
 Drop in a track. AutoRemix splits it into four stems (vocals, drums, bass, other), lets you
 audition and balance them, then renders a remix in one of 16 styles: Chop & Screw, Slowed +
@@ -49,7 +49,7 @@ Download the zip for your platform from [Releases](https://github.com/dobidu/aut
 
 | Platform | CPU build | GPU build |
 |---|---|---|
-| Linux x64 | `AutoRemix-linux-vX.Y.Z.zip` | `AutoRemix-linux-gpu-vX.Y.Z.zip` (CUDA 11.8+) |
+| Linux x64 | `AutoRemix-linux-vX.Y.Z.zip` | `AutoRemix-linux-gpu-vX.Y.Z.zip` (CUDA 12 + cuDNN 9) |
 | Windows x64 | `AutoRemix-windows-vX.Y.Z.zip` | `AutoRemix-windows-gpu-vX.Y.Z.zip` (DirectML, any DX12 GPU) |
 | macOS (universal) | `AutoRemix-macos-vX.Y.Z.zip` | `AutoRemix-macos-gpu-vX.Y.Z.zip` (CoreML, Apple Silicon) |
 
@@ -60,6 +60,13 @@ Copy the plugin bundle to your plugin folder, or run the Standalone app directly
 | VST3 | `~/.vst3/` | `~/Library/Audio/Plug-Ins/VST3/` | `C:\Program Files\Common Files\VST3\` |
 | AU | n/a | `~/Library/Audio/Plug-Ins/Components/` | n/a |
 | LV2 | `~/.lv2/` | `~/Library/Audio/Plug-Ins/LV2/` | `%APPDATA%\LV2\` |
+
+Copy each bundle as a whole: the ONNX Runtime library inside it (`libonnxruntime.so.1`,
+`libonnxruntime.dylib` or `onnxruntime.dll`) must stay next to the plugin binary. The Linux
+Standalone is the `Standalone/` folder; keep its files together.
+
+**Runtime requirements.** Linux: x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or
+later), ALSA, and `libcurl4` for the model download. macOS: 12 or newer. Windows: 10 or newer, x64.
 
 The first time you pick **Demucs (ML)**, the plugin downloads the htdemucs model (about 353 MB).
 It checks the SHA-256 and caches the model. See [Stem separators and GPU](#stem-separators-and-gpu).
@@ -96,7 +103,7 @@ See [Tests](#tests).*
 
 ### 1. Load a file
 
-Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF, FLAC, MP3, OGG, M4A.
+Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF, FLAC, MP3, OGG, and M4A on macOS and Windows (Linux has no system AAC decoder).
 
 ![Drop zone](docs/screenshots/01_drop.png)
 
@@ -229,9 +236,9 @@ start-up, next to them:
 
 | Kind | Linux | macOS | Windows |
 |---|---|---|---|
-| Remix styles | `~/.config/autoremix/modes/` | `~/Library/Application Support/autoremix/modes/` | `%APPDATA%\autoremix\modes\` |
-| Mashup templates | `~/.config/autoremix/mashup/` | `…/autoremix/mashup/` | `%APPDATA%\autoremix\mashup\` |
-| Samples | `~/.config/autoremix/samples/` | `…/autoremix/samples/` | `%APPDATA%\autoremix\samples\` |
+| Remix styles | `~/.config/autoremix/modes/` | `~/Library/autoremix/modes/` | `%APPDATA%\autoremix\modes\` |
+| Mashup templates | `~/.config/autoremix/mashup/` | `~/Library/autoremix/mashup/` | `%APPDATA%\autoremix\mashup\` |
+| Samples | `~/.config/autoremix/samples/` | `~/Library/autoremix/samples/` | `%APPDATA%\autoremix\samples\` |
 
 Files are validated as they load. A file without an `id` is skipped. Unknown ops are dropped,
 and out-of-range values are clamped. The full schema is
@@ -303,7 +310,7 @@ Parameter names and ranges for each op are in `schema.json`.
 The model is downloaded on demand. It is checked against a pinned SHA-256, retried up to 3 times, and cached at:
 
 - Linux: `~/.config/autoremix/models/htdemucs.onnx`
-- macOS: `~/Library/Application Support/autoremix/models/htdemucs.onnx`
+- macOS: `~/Library/autoremix/models/htdemucs.onnx`
 - Windows: `%APPDATA%\autoremix\models\htdemucs.onnx`
 
 GPU builds (`-DAUTOREMIX_GPU=ON`) pick the execution provider at run time. If no compatible GPU is
@@ -311,7 +318,7 @@ present, they fall back to CPU:
 
 | Platform | Execution provider | Requires |
 |---|---|---|
-| Linux | CUDA | CUDA 11.8+ runtime |
+| Linux | CUDA | CUDA 12 runtime + cuDNN 9 (ONNX Runtime 1.21) |
 | Windows | DirectML | Windows 10 1903+, DX12 GPU |
 | macOS | CoreML | macOS 12+, Apple Silicon |
 
@@ -406,8 +413,8 @@ tools/              Demucs → ONNX export
 - CMake 3.22 or newer, plus Ninja. A C++20 compiler: GCC 12+, Clang 14+, Xcode 14+ or Visual Studio 2022.
 - Linux packages: `libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxinerama-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libcurl4-openssl-dev`
 
-JUCE comes in as a git submodule. CMake fetches RubberBand, ONNX Runtime (SHA-256 pinned), cpr,
-nlohmann/json and Catch2.
+JUCE comes in as a git submodule. CMake fetches RubberBand, ONNX Runtime (SHA-256 pinned),
+nlohmann/json and Catch2. The model download uses JUCE's own HTTP client (the system libcurl on Linux).
 
 ```bash
 git clone --recurse-submodules https://github.com/dobidu/autoremix.git
@@ -462,20 +469,11 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
 - **No host parameters yet.** Render settings are not automatable, and the plugin does not save its state with the DAW project.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
-- **Linux.** Downloading the Demucs model needs `libcurl4`, which most distros already include.
 
 ---
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE). Relicensing to AGPL-3.0-or-later is planned for v5.0.0, to match JUCE 8's AGPLv3 option.
+AutoRemix is licensed under the **GNU Affero General Public License, version 3 or (at your option) any later version** (AGPL-3.0-or-later). See [LICENSE](LICENSE). JUCE 8 is used under its AGPLv3 option.
 
-| Dependency | License | Use |
-|---|---|---|
-| [JUCE 8](https://juce.com) | AGPLv3 / commercial | Plugin framework |
-| [RubberBand](https://breakfastquay.com/rubberband/) | GPL-2.0+ | Time-stretch and pitch-shift |
-| [ONNX Runtime](https://onnxruntime.ai) | MIT | Demucs inference |
-| [htdemucs](https://github.com/facebookresearch/demucs) | MIT | Separation model (downloaded) |
-| [cpr](https://github.com/libcpr/cpr) / libcurl | MIT / curl | Model download |
-| [nlohmann/json](https://github.com/nlohmann/json) | MIT | Preset parsing |
-| [Catch2](https://github.com/catchorg/Catch2) v3.7.1 | BSL-1.0 | Tests only, not shipped |
+Every release zip ships [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the full licence texts in [`licenses/`](licenses/). They cover JUCE and the codecs inside it, ONNX Runtime, Rubber Band, nlohmann/json, the bundled fonts (SIL OFL 1.1) and the downloaded model weights.

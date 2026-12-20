@@ -1,7 +1,8 @@
 # demucs
 
 ferramenta baseada em aprendizado profundo,
-desenvolvida pela Facebook AI Research, focada em qualidade de separação de áudio.
+de código aberto (licença MIT), focada em qualidade de separação de áudio.
+Créditos e licença: ver THIRD_PARTY_NOTICES.md.
 
 - - - - -
 

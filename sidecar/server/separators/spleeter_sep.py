@@ -6,7 +6,7 @@ logger = logging.getLogger(__name__)
 
 class SpleeterSeparator(IStemSeparator):
     """
-    Stem separator using Deezer's Spleeter (4stems model).
+    Stem separator using the open-source Spleeter library (4stems model).
     Lazy-loads the model on first call to avoid startup delay.
     """
 
@@ -19,7 +19,7 @@ class SpleeterSeparator(IStemSeparator):
 
     @property
     def display_name(self) -> str:
-        return "Spleeter (4 stems - Deezer)"
+        return "Spleeter (4 stems)"
 
     def is_available(self) -> bool:
         try:

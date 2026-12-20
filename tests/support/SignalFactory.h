@@ -6,6 +6,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -244,6 +245,54 @@ inline std::vector<uint8_t> truncated_geob_id3()
                                  (uint8_t) ((ts >> 7) & 0x7f),  (uint8_t) (ts & 0x7f) };
     tag.insert(tag.end(), frame.begin(), frame.end());
     return tag;
+}
+
+/** Frequency of a (near-)pure tone from linearly-interpolated upward zero
+ *  crossings of channel 0 between `from` and `to` (seconds). Accurate to far
+ *  better than 1 cent on a clean sine over >= 1 s. Returns 0 if < 2 crossings. */
+inline double tone_hz(const juce::AudioBuffer<float>& buf, double sr,
+                      double from = 0.25, double to = -1.0)
+{
+    const int n  = buf.getNumSamples();
+    const int i0 = std::max(1, (int) (from * sr));
+    const int i1 = (to < 0.0) ? n - 1 : std::min(n - 1, (int) (to * sr));
+    const float* x = buf.getReadPointer(0);
+    double first = -1.0, last = -1.0;
+    int count = 0;
+    for (int i = i0; i <= i1; ++i) {
+        if (x[i - 1] < 0.0f && x[i] >= 0.0f) {
+            const double t = (double) (i - 1) + (double) (-x[i - 1]) / (double) (x[i] - x[i - 1]);
+            if (first < 0.0) first = t;
+            last = t;
+            ++count;
+        }
+    }
+    if (count < 2) return 0.0;
+    return (double) (count - 1) * sr / (last - first);
+}
+
+/** Pitch difference in cents. */
+inline double cents(double f, double ref) { return 1200.0 * std::log2(f / ref); }
+
+/** RMS of channel 0 in dB (full scale = 0 dB) between `from` and `to` seconds. */
+inline double rms_db(const juce::AudioBuffer<float>& buf, double sr, double from = 0.25,
+                     double to = -1.0)
+{
+    const int n  = buf.getNumSamples();
+    const int i0 = std::min(n, (int) (from * sr));
+    const int i1 = (to < 0.0) ? n : std::min(n, (int) (to * sr));
+    if (i1 <= i0) return -300.0;
+    double acc = 0.0;
+    const float* x = buf.getReadPointer(0);
+    for (int i = i0; i < i1; ++i) acc += (double) x[i] * x[i];
+    return 10.0 * std::log10(acc / (double) (i1 - i0) + 1e-30);
+}
+
+/** Pure sine, peak `amp`, same content in every channel. */
+inline juce::AudioBuffer<float> sine(double hz, double seconds, double sr, float amp = 0.5f,
+                                     int channels = 2)
+{
+    return sine_chord({ hz }, seconds, sr, amp, channels);
 }
 
 } // namespace autoremix::test

@@ -9,6 +9,7 @@ add_executable(autoremix_tests
   test_job_runner.cpp
   test_clip_player.cpp
   test_analysis.cpp
+  test_resample_mashup.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE
@@ -85,6 +86,7 @@ add_executable(autoremix_plugin_tests
   plugin/test_editor_lifetime.cpp
   plugin/test_processor_audio.cpp
   plugin/docs_screenshots.cpp
+  plugin/test_job_sample_rate.cpp
 )
 
 target_include_directories(autoremix_plugin_tests PRIVATE

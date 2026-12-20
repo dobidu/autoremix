@@ -14,6 +14,7 @@
 #include "dsp/NativeMashupEngine.h"
 #include "dsp/NativeSampleEngine.h"
 #include "SignalFactory.h"
+#include "TestFiles.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -26,40 +27,6 @@ namespace eng = autoremix::dsp::engines;
 namespace sep = autoremix::dsp::separators;
 
 namespace {
-
-/** Fresh empty directory under the system temp dir for one test. */
-juce::File scratch_dir(const juce::String& name)
-{
-    auto d = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                 .getChildFile("autoremix_tests")
-                 .getChildFile(name);
-    d.deleteRecursively();
-    d.createDirectory();
-    return d;
-}
-
-bool write_wav(const juce::File& f, const juce::AudioBuffer<float>& buf, double sr)
-{
-    f.deleteFile();
-    auto os = f.createOutputStream();
-    if (!os) return false;
-    juce::WavAudioFormat wav;
-    std::unique_ptr<juce::AudioFormatWriter> w(
-        wav.createWriterFor(os.get(), sr, (unsigned) buf.getNumChannels(), 24, {}, 0));
-    if (!w) return false;
-    os.release();
-    return w->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
-}
-
-std::pair<juce::AudioBuffer<float>, double> read_wav(juce::AudioFormatManager& fmt,
-                                                     const juce::File& f)
-{
-    std::unique_ptr<juce::AudioFormatReader> r(fmt.createReaderFor(f));
-    if (!r) return { {}, 0.0 };
-    juce::AudioBuffer<float> b((int) r->numChannels, (int) r->lengthInSamples);
-    r->read(&b, 0, (int) r->lengthInSamples, 0, true, true);
-    return { std::move(b), r->sampleRate };
-}
 
 std::unordered_map<std::string, float> only(const std::string& stem)
 {

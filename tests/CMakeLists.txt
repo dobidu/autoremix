@@ -10,6 +10,7 @@ add_executable(autoremix_tests
   test_clip_player.cpp
   test_analysis.cpp
   test_resample_mashup.cpp
+  test_determinism_safety.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

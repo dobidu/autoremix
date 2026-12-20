@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -293,6 +294,64 @@ inline juce::AudioBuffer<float> sine(double hz, double seconds, double sr, float
                                      int channels = 2)
 {
     return sine_chord({ hz }, seconds, sr, amp, channels);
+}
+
+/** FNV-1a 64 over the float bit patterns of every channel: equal hash means
+ *  bit-identical audio. */
+inline uint64_t audio_hash(const juce::AudioBuffer<float>& buf)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&h](uint32_t v) {
+        for (int k = 0; k < 4; ++k) {
+            h ^= (v >> (8 * k)) & 0xffu;
+            h *= 0x100000001b3ull;
+        }
+    };
+    mix((uint32_t) buf.getNumChannels());
+    mix((uint32_t) buf.getNumSamples());
+    for (int c = 0; c < buf.getNumChannels(); ++c) {
+        const float* x = buf.getReadPointer(c);
+        for (int i = 0; i < buf.getNumSamples(); ++i) {
+            uint32_t bits;
+            std::memcpy(&bits, &x[i], sizeof bits);
+            mix(bits);
+        }
+    }
+    return h;
+}
+
+/** Largest |x[i] - x[i-1]| on channel `ch` over samples [i0, i1). */
+inline double max_step(const juce::AudioBuffer<float>& buf, int ch, int i0, int i1)
+{
+    i0 = std::max(1, i0);
+    i1 = std::min(buf.getNumSamples(), i1);
+    const float* x = buf.getReadPointer(ch);
+    double m = 0.0;
+    for (int i = i0; i < i1; ++i) m = std::max(m, (double) std::abs(x[i] - x[i - 1]));
+    return m;
+}
+
+/** Mean power of the `hz` component on channel 0 over [from, to) seconds
+ *  (Goertzel, normalised so a sine of peak A gives about A^2 / 4). */
+inline double tone_power(const juce::AudioBuffer<float>& buf, double sr, double hz,
+                         double from, double to)
+{
+    const int n  = buf.getNumSamples();
+    const int i0 = std::clamp((int) (from * sr), 0, n);
+    const int i1 = std::clamp((int) (to * sr), 0, n);
+    const int len = i1 - i0;
+    if (len <= 0) return 0.0;
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const double coeff = 2.0 * std::cos(twoPi * hz / sr);
+    double s1 = 0.0, s2 = 0.0;
+    const float* x = buf.getReadPointer(0);
+    for (int i = i0; i < i1; ++i) {
+        const double s0 = (double) x[i] + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const double p = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    return p / ((double) len * (double) len);
 }
 
 } // namespace autoremix::test

@@ -8,7 +8,8 @@
 // their CancelToken between stages, and report through JobEvents callbacks,
 // which the caller makes thread-safe (they post to the message thread).
 //
-// DSP behaviour is unchanged from the editor versions (34.5-04 fixes DSP).
+// Sample-rate handling: Demucs input is converted to 44.1 kHz and its stems
+// back to the file's rate; mashup B is converted to A's rate (34.5-05).
 
 #include "jobs/JobRunner.h"
 #include "PluginTypes.h"
@@ -19,6 +20,7 @@
 #include "dsp/NativeEffectChainEngine.h"
 #include "dsp/NativeStructuredRemixEngine.h"
 #include "dsp/NativeMashupEngine.h"
+#include "dsp/NativeResample.h"
 #include "dsp/NativePresetTypes.h"
 #include "dsp/ModelDownloader.h"
 
@@ -185,12 +187,64 @@ inline TrackAnalysis analyze_track(juce::AudioFormatManager& fmt, const juce::St
 
 // ── Separation ──────────────────────────────────────────────────────────────
 
+/** The ML separation step: takes 44.1 kHz audio, returns stems at 44.1 kHz.
+ *  The default downloads/verifies the model and runs NativeDemucsSeparator;
+ *  tests inject a fake so the rate handling runs without the 353 MB model.
+ *  Reports its own status messages; on failure returns ok = false with
+ *  `error` set (empty error = already reported). */
+using DemucsStep = std::function<autoremix::dsp::separators::DemucsResult(
+    const juce::AudioBuffer<float>& audio_44k, const CancelToken&, const JobEvents&)>;
+
+inline autoremix::dsp::separators::DemucsResult
+run_demucs_44k(const juce::AudioBuffer<float>& audio_44k, const CancelToken& cancel,
+               const JobEvents& ev)
+{
+    autoremix::dsp::separators::DemucsResult res;
+    ev.say("Demucs: checking model cache...");
+    ev.set_model(ModelEvent::downloading);
+
+    auto download = autoremix::dsp::models::ensure_htdemucs([&ev, &cancel](double frac) {
+        if (is_cancelled(cancel)) return;
+        ev.say("Demucs: downloading model... " + juce::String((int) (frac * 100.0)) + "%");
+    });
+    if (is_cancelled(cancel)) { res.cancelled = true; return res; }
+    if (!download.ok) {
+        ev.set_model(ModelEvent::error);
+        ev.say("Demucs model download failed: " + download.error);
+        return res;   // error left empty: already reported
+    }
+    ev.set_model(ModelEvent::cached);
+
+    ev.say("Separating (demucs)...");
+    return autoremix::dsp::separators::separate_demucs(
+        audio_44k, autoremix::dsp::separators::kModelSampleRate, download.path,
+        [&ev, &cancel](double frac) {
+            if (is_cancelled(cancel)) return;
+            ev.report(frac);
+            ev.say("Demucs: separating... " + juce::String((int) (frac * 100.0)) + "%");
+        },
+        cancel.get());
+}
+
+/** Resample every stem to `to_sr` and pad/trim to exactly `length` samples. */
+inline void conform_stems(autoremix::dsp::separators::NativeStems& s, double from_sr,
+                          double to_sr, int length)
+{
+    for (auto* b : { &s.vocals, &s.drums, &s.bass, &s.other }) {
+        if (b->getNumSamples() == 0) continue;
+        auto r = autoremix::dsp::resample(*b, from_sr, to_sr);
+        r.setSize(r.getNumChannels(), length, true, true, true);
+        *b = std::move(r);
+    }
+}
+
 inline autoremix::StemPaths separate(juce::AudioFormatManager& fmt,
                                      const std::filesystem::path& in,
                                      const std::filesystem::path& out,
                                      const std::string& sep_id,
                                      const CancelToken& cancel,
-                                     const JobEvents& ev)
+                                     const JobEvents& ev,
+                                     const DemucsStep& demucs = {})
 {
     autoremix::StemPaths empty;
     auto [buf, sr] = io::load_audio(fmt, juce::File(in.string()));
@@ -203,41 +257,26 @@ inline autoremix::StemPaths separate(juce::AudioFormatManager& fmt,
     autoremix::dsp::separators::NativeStems stems;
 
     if (sep_id == "demucs") {
-        ev.say("Demucs: checking model cache...");
-        ev.set_model(ModelEvent::downloading);
-
-        auto download = autoremix::dsp::models::ensure_htdemucs([&ev, &cancel](double frac) {
-            if (is_cancelled(cancel)) return;
-            ev.say("Demucs: downloading model... " + juce::String((int) (frac * 100.0)) + "%");
-        });
+        // The model only runs at 44.1 kHz (R-11): convert in and back out.
+        constexpr double model_sr = autoremix::dsp::separators::kModelSampleRate;
+        const bool convert = std::abs(sr - model_sr) > 0.5;
+        if (convert) ev.say("Resampling to 44.1 kHz for Demucs...");
+        const auto model_in = convert ? autoremix::dsp::resample(buf, sr, model_sr)
+                                      : juce::AudioBuffer<float>(buf);
         if (is_cancelled(cancel)) return empty;
-        if (!download.ok) {
-            ev.set_model(ModelEvent::error);
-            ev.say("Demucs model download failed: " + download.error);
-            return empty;
-        }
-        ev.set_model(ModelEvent::cached);
 
-        if (std::abs(sr - 44100.0) > 0.5) {   // R-11 (resampling) is fixed in 34.5-04
-            ev.say("Demucs needs 44.1 kHz, got " + juce::String(sr) + " Hz");
-            return empty;
-        }
-        ev.say("Separating (demucs)...");
-        auto res = autoremix::dsp::separators::separate_demucs(
-            buf, sr, download.path,
-            [&ev, &cancel](double frac) {
-                if (is_cancelled(cancel)) return;
-                ev.report(frac);
-                ev.say("Demucs: separating... " + juce::String((int) (frac * 100.0)) + "%");
-            },
-            cancel.get());
+        auto res = demucs ? demucs(model_in, cancel, ev) : run_demucs_44k(model_in, cancel, ev);
         if (res.cancelled || is_cancelled(cancel)) return empty;
         if (!res.ok) {
-            ev.say("Demucs separation failed: " + res.error);
+            if (res.error.isNotEmpty()) ev.say("Demucs separation failed: " + res.error);
             return empty;
         }
         if (res.gpu_used) ev.set_model(ModelEvent::gpu_active);
         stems = std::move(res.stems);
+        if (convert) {
+            ev.say("Resampling stems to " + juce::String(sr / 1000.0, 1) + " kHz...");
+            conform_stems(stems, model_sr, sr, buf.getNumSamples());
+        }
     } else {
         ev.say("Separating (algorithmic)...");
         stems = autoremix::dsp::separators::separate_algorithmic(buf, sr);
@@ -332,6 +371,14 @@ run_mashup(juce::AudioFormatManager& fmt,
     }
     if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
 
+    // The engine works at one rate: bring B to A's rate, which is also the
+    // output rate (R-10).
+    if (std::abs(sr_a - sr_b) > 0.5) {
+        for (auto* b : { &stems_b.vocals, &stems_b.drums, &stems_b.bass, &stems_b.other })
+            *b = autoremix::dsp::resample(*b, sr_b, sr_a);
+        if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
+    }
+
     namespace eng = autoremix::dsp::engines;
     eng::MashupParams mp;
     mp.stem_gains_a             = params.stem_gains_a;
@@ -346,7 +393,7 @@ run_mashup(juce::AudioFormatManager& fmt,
     mp.highpass_b_hz            = params.highpass_b_hz;
 
     try {
-        auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);   // R-10 (B's rate) is 34.5-04
+        auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);
         if (mr.buffer.getNumSamples() == 0) {
             result.error_message = "Mashup produced empty buffer";
             return result;

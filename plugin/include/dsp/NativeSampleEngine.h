@@ -24,6 +24,7 @@
 #include "NativeAnalysis.h"
 #include "NativeSampleLibrary.h"
 #include "TimePitchStretcher.h"
+#include "NativeResample.h"
 
 namespace autoremix::dsp::samples {
 
@@ -83,12 +84,12 @@ resolve_placement(const std::string& anchor,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// load_and_stretch_sample — load audio + BPM time-stretch if needed
+// load_and_stretch_sample — load audio at the render rate; stretch loops only
 // ─────────────────────────────────────────────────────────────────────────────
 
 inline juce::AudioBuffer<float>
 load_and_stretch_sample(const SampleEntry& entry,
-                        double             /*target_sr*/,
+                        double             target_sr,
                         double             target_bpm,
                         juce::AudioFormatManager& fmt)
 {
@@ -112,12 +113,22 @@ load_and_stretch_sample(const SampleEntry& entry,
         buf.copyFrom(1, 0, buf, 0, 0, len);
     }
 
-    // Time-stretch if BPM is known and differs from target
-    if (entry.bpm > 0.0 && target_bpm > 0.0
+    // Bring the sample to the render rate (R-26): a 48 kHz riser in a
+    // 44.1 kHz render must keep its pitch and length.
+    double out_sr = sr;
+    if (target_sr > 0.0 && std::abs(sr - target_sr) > 0.5) {
+        buf    = resample(buf, sr, target_sr);
+        out_sr = target_sr;
+    }
+
+    // Only loops have a meaningful tempo. One-shots, risers, impacts, fx...
+    // keep their length whatever BPM the scan guessed for them.
+    if (entry.category == "loop" && entry.bpm > 0.0 && target_bpm > 0.0
         && std::abs(entry.bpm - target_bpm) > 1.0)
     {
+        // Time ratio = output/input duration: bpm/target (90 → 120 = 0.75).
         const double ratio = std::clamp(entry.bpm / target_bpm, 0.5, 2.0);
-        TimePitchStretcher tps((int)sr, 2);
+        TimePitchStretcher tps((int) out_sr, 2);
         tps.setTimeRatio(ratio);
         buf = tps.process(buf);
     }

@@ -116,3 +116,55 @@ TEST_CASE("R-10: a 48 kHz B mixed with a 44.1 kHz A keeps its pitch and tempo",
 }
 
 
+// ── AC-5 (R-11): Demucs path accepts any rate ──────────────────────────────
+
+TEST_CASE("R-11: a 48 kHz file goes through Demucs at 44.1 kHz and comes back at 48 kHz",
+          "[separate][R-11]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("r11");
+    const auto in  = dir.getChildFile("in48k.wav");
+    const double sr = 48000.0;
+    const auto src = sine(1000.0, 3.0, sr);
+    REQUIRE(write_wav(in, src, sr));
+
+    int seen_len = -1;
+    // Fake model: everything goes to "vocals", the other stems are silent.
+    autoremix::jobs::DemucsStep fake = [&seen_len](const juce::AudioBuffer<float>& a,
+                                                   const autoremix::jobs::CancelToken&,
+                                                   const autoremix::jobs::JobEvents&) {
+        seen_len = a.getNumSamples();
+        autoremix::dsp::separators::DemucsResult r;
+        r.ok = true;
+        r.stems.vocals.makeCopyOf(a);
+        for (auto* b : { &r.stems.drums, &r.stems.bass, &r.stems.other }) {
+            b->setSize(a.getNumChannels(), a.getNumSamples());
+            b->clear();
+        }
+        return r;
+    };
+
+    juce::String last_status;
+    autoremix::jobs::JobEvents ev;
+    ev.status = [&last_status](const juce::String& s) { last_status = s; };
+    autoremix::jobs::CancelToken cancel;
+    const auto stems = autoremix::jobs::separate(
+        fmt, in.getFullPathName().toStdString(),
+        dir.getChildFile("stems").getFullPathName().toStdString(), "demucs", cancel, ev, fake);
+
+    INFO("last status: " << last_status);
+    REQUIRE(seen_len >= 0);
+    CHECK(seen_len == (int) std::llround(src.getNumSamples() * 44100.0 / sr));
+    REQUIRE(!stems.vocals.empty());
+
+    for (const auto& p : { stems.vocals, stems.drums, stems.bass, stems.other }) {
+        const auto [b, bsr] = read_wav(fmt, juce::File(juce::String(p.string())));
+        CHECK(bsr == sr);
+        CHECK(std::abs(b.getNumSamples() - src.getNumSamples()) <= 1);
+    }
+    const auto [v, vsr] = read_wav(fmt, juce::File(juce::String(stems.vocals.string())));
+    const double f = tone_hz(v, vsr, 0.25, 2.75);
+    INFO("vocals tone " << f << " Hz");
+    CHECK(std::abs(cents(f, 1000.0)) < 1.0);
+}

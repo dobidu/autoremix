@@ -28,8 +28,10 @@ public:
                   RubberBand::RubberBandStretcher::OptionProcessOffline))
     {}
 
-    /** Time ratio. ratio < 1.0 = output shorter (faster); ratio > 1.0 = output
-        longer (slower). Matches RubberBand semantics. */
+    /** Time ratio = output duration / input duration (RubberBand semantics).
+        ratio < 1.0 = output shorter (faster); ratio > 1.0 = output longer
+        (slower). To move material from `src_bpm` to `target_bpm` use
+        src_bpm / target_bpm (the inverse of librosa's `rate`). */
     void setTimeRatio(double ratio)
     {
         stretcher_->setTimeRatio(ratio);

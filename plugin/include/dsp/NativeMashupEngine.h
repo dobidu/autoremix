@@ -1,8 +1,9 @@
 #pragma once
 // Phase 25-01 — Native port of sidecar/server/remix/mashup.py.
 //
-// Pairwise mashup: take two NativeStems (already separated), tempo-match
-// and key-match track B to track A's anchor (or to user-specified targets),
+// Pairwise mashup: take two NativeStems (already separated, same sample
+// rate), tempo-match and key-match both tracks to the targets (default: A's
+// tempo and key, so A is left as is),
 // apply per-stem gains, sum, optional master pitch + reverb, normalize LUFS.
 // Returns a single mixed buffer + diagnostic metadata.
 
@@ -54,7 +55,9 @@ struct MashupResult {
     double      source_bpm_b      = 0.0;
     std::string source_key_a;
     std::string source_key_b;
+    double      stretch_factor_a  = 1.0;   // RubberBand time ratio (output/input)
     double      stretch_factor_b  = 1.0;
+    int         semitone_shift_a  = 0;
     int         semitone_shift_b  = 0;
 };
 
@@ -123,23 +126,44 @@ mashup(const separators::NativeStems& a,
     if (mix_a.getNumSamples() == 0 || mix_b.getNumSamples() == 0)
         return result;
 
-    const double bpm_a = analysis::detect_bpm(mix_a, sr);
-    const double bpm_b = analysis::detect_bpm(mix_b, sr);
-    const std::string key_a = analysis::detect_key(mix_a, sr);
-    const std::string key_b = analysis::detect_key(mix_b, sr);
+    // Unknown tempo = 0, unknown key = "" (34.5-04 estimators). A track
+    // whose tempo or key is unknown is not stretched or shifted.
+    const double bpm_a = analysis::estimate_tempo(mix_a, sr).bpm;
+    const double bpm_b = analysis::estimate_tempo(mix_b, sr).bpm;
+    const std::string key_a = analysis::estimate_key(mix_a, sr).key;
+    const std::string key_b = analysis::estimate_key(mix_b, sr).key;
 
     // 2. Targets
     double target_bpm = p.has_target_bpm ? (double) p.target_bpm : bpm_a;
     target_bpm *= (double) p.bpm_modifier;
     const std::string target_key = p.target_key.empty() ? key_a : p.target_key;
 
-    // 3. Stretch factors (clamped)
-    double stretch_a = (bpm_a > 0.0) ? (target_bpm / bpm_a) : 1.0;
-    double stretch_b = (bpm_b > 0.0) ? (target_bpm / bpm_b) : 1.0;
-    stretch_a = std::clamp(stretch_a, kMashupStretchMin, kMashupStretchMax);
-    stretch_b = std::clamp(stretch_b, kMashupStretchMin, kMashupStretchMax);
+    // 3. Stretch ratios (R-08). RubberBand's time ratio is output/input
+    //    duration, so moving a track from `bpm` to `target` needs bpm/target:
+    //    100 → 120 BPM gives 0.833 (shorter = faster).
+    auto ratio_for = [target_bpm](double bpm) {
+        if (bpm <= 0.0 || target_bpm <= 0.0) return 1.0;
+        return std::clamp(bpm / target_bpm, kMashupStretchMin, kMashupStretchMax);
+    };
+    const double stretch_a = ratio_for(bpm_a);
+    const double stretch_b = ratio_for(bpm_b);
 
+    // Key shift for both tracks (R-09); 0 when either key is unknown.
+    const int delta_a = analysis::semitone_delta(key_a, target_key);
     const int delta_b = analysis::semitone_delta(key_b, target_key);
+
+    // One RubberBand pass for tempo + pitch together.
+    auto align = [sr](const juce::AudioBuffer<float>& src, double ratio, int semis) {
+        juce::AudioBuffer<float> out;
+        if (src.getNumSamples() == 0 || (std::abs(ratio - 1.0) <= 1e-3 && semis == 0)) {
+            out.makeCopyOf(src);
+            return out;
+        }
+        TimePitchStretcher s((int) sr, src.getNumChannels());
+        s.setTimeRatio(ratio);
+        if (semis != 0) s.setPitchSemitones((double) semis);
+        return s.process(src);
+    };
 
     // 4. Process each stem
     std::vector<juce::AudioBuffer<float>> all_processed;
@@ -148,49 +172,31 @@ mashup(const separators::NativeStems& a,
     for (const char* nameCstr : kMashupStemNames) {
         const std::string name = nameCstr;
 
-        // ── Track A: stretch only if bpm_modifier shifts off A's bpm
+        // ── Track A: stretch + key shift toward the targets
         {
             const auto& src = mashup_detail::get_stem(a, name);
-            juce::AudioBuffer<float> ba;
-            if (src.getNumSamples() > 0 && std::abs(stretch_a - 1.0) > 1e-3) {
-                TimePitchStretcher s((int) sr, src.getNumChannels());
-                s.setTimeRatio(stretch_a);
-                ba = s.process(src);
-            } else {
-                ba.makeCopyOf(src);
-            }
             const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
-            if (gain_a > 0.0f && ba.getNumSamples() > 0) {
+            if (gain_a > 0.0f && src.getNumSamples() > 0) {
+                auto ba = align(src, stretch_a, delta_a);
                 ba.applyGain(gain_a);
                 all_processed.push_back(std::move(ba));
             }
         }
 
-        // ── Track B: optional HPF → stretch → pitch shift
+        // ── Track B: optional HPF → stretch + key shift
         {
             const auto& src = mashup_detail::get_stem(b, name);
-            juce::AudioBuffer<float> bb;
-            bb.makeCopyOf(src);
-            if (bb.getNumSamples() == 0) continue;
-
-            if (p.highpass_b_hz > 0.0f) {
-                bb = engines::detail::apply_iir_filter(
-                    bb,
-                    juce::dsp::IIR::Coefficients<float>::makeHighPass(
-                        sr, (float) p.highpass_b_hz));
-            }
-            if (std::abs(stretch_b - 1.0) > 1e-3) {
-                TimePitchStretcher s((int) sr, bb.getNumChannels());
-                s.setTimeRatio(stretch_b);
-                bb = s.process(bb);
-            }
-            if (delta_b != 0) {
-                TimePitchStretcher ps((int) sr, bb.getNumChannels());
-                ps.setPitchSemitones((double) delta_b);
-                bb = ps.process(bb);
-            }
             const float gain_b = mashup_detail::lookup_gain(p.stem_gains_b, name);
-            if (gain_b > 0.0f) {
+            if (gain_b > 0.0f && src.getNumSamples() > 0) {
+                juce::AudioBuffer<float> bb;
+                bb.makeCopyOf(src);
+                if (p.highpass_b_hz > 0.0f) {
+                    bb = engines::detail::apply_iir_filter(
+                        bb,
+                        juce::dsp::IIR::Coefficients<float>::makeHighPass(
+                            sr, (float) p.highpass_b_hz));
+                }
+                bb = align(bb, stretch_b, delta_b);
                 bb.applyGain(gain_b);
                 all_processed.push_back(std::move(bb));
             }
@@ -253,7 +259,9 @@ mashup(const separators::NativeStems& a,
     result.source_bpm_b      = bpm_b;
     result.source_key_a      = key_a;
     result.source_key_b      = key_b;
+    result.stretch_factor_a  = stretch_a;
     result.stretch_factor_b  = stretch_b;
+    result.semitone_shift_a  = delta_a;
     result.semitone_shift_b  = delta_b;
     return result;
 }

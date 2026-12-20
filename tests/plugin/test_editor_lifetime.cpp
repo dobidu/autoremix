@@ -15,6 +15,7 @@
 
 #include "SignalFactory.h"
 #include "TestHelpers.h"
+#include <functional>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,18 @@ struct EditorTestAccess {
 namespace {
 
 void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+/** Pump the message loop until `pred` holds or `timeout_ms` (scaled for
+ *  sanitizer builds) passes. Returns pred(). */
+bool wait_for(const std::function<bool()>& pred, int timeout_ms)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) (timeout_ms * kTimeScale);
+    while (juce::Time::getMillisecondCounter() < end) {
+        if (pred()) return true;
+        pump(50);
+    }
+    return pred();
+}
 
 juce::File write_wav(const juce::AudioBuffer<float>& buf, double sr, const juce::String& name)
 {
@@ -214,8 +227,7 @@ TEST_CASE("Prepare Stems stays disabled until the file's analysis lands",
     CHECK_FALSE(prepare->isEnabled());              // analysis still running
 
     release = true;
-    pump(3000);
-    CHECK(prepare->isEnabled());
+    CHECK(wait_for([&] { return prepare->isEnabled(); }, 3000));
     CHECK(ctx.detected_bpm == 100.0f);
     CHECK(ctx.detected_key == "Am");
 }
@@ -255,8 +267,7 @@ TEST_CASE("Only the newest file's analysis enables Prepare Stems",
     CHECK(ctx.detected_bpm == 0.0f);
 
     release_second = true;
-    pump(3000);
-    CHECK(prepare->isEnabled());
+    CHECK(wait_for([&] { return prepare->isEnabled(); }, 3000));
     CHECK(ctx.detected_bpm == 128.0f);
 }
 
@@ -283,8 +294,7 @@ TEST_CASE("An unknown tempo still enables Prepare Stems and is not re-analysed o
     REQUIRE(prepare != nullptr);
 
     screen.fileWasSelected(track);
-    pump(2000);
-    CHECK(prepare->isEnabled());
+    CHECK(wait_for([&] { return prepare->isEnabled(); }, 2000));
     CHECK(ctx.detected_bpm == 0.0f);
     CHECK(ctx.detected_key.isEmpty());
 

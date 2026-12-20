@@ -13,8 +13,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
-#include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,6 +23,7 @@
 
 #include "TimePitchStretcher.h"
 #include "NativeAnalysis.h"
+#include "NativeRandom.h"
 #include "NativeRemixEngines.h"   // engines::detail::apply_iir_filter, apply_reverb
 
 namespace autoremix::dsp::ops {
@@ -35,7 +36,7 @@ struct OpParams {
     double room_size     = 0.6;     // reverb
     double interval_ms   = 0.0;     // chop
     double db            = 0.0;     // bass_boost
-    double cutoff_hz     = 0.0;     // eq_highpass
+    double cutoff_hz     = 20.0;    // eq_highpass (clamped to [20, 0.45·sr])
     double division      = 1.0;     // chop_beats
     int    offset_beats  = 0;       // chop_beats
     double min_gap_ms    = 80.0;    // chop_onsets
@@ -68,7 +69,69 @@ struct OpParams {
     double duck_rate_hz     = 2.0;     // sidechain: pump rate Hz
     double gate_threshold_db = -30.0;  // reverb_gated: gate close threshold dB
     double gate_hold_ms     = 200.0;   // reverb_gated: hold before close ms
+    // Phase 34.5-06: random ops (vinyl_sim, structural_cut shuffle) seed
+    // from this; 0 = derive from the input content. Not a preset key.
+    std::uint64_t seed      = 0;
 };
+
+// ───────────────────────────────────────────────────────────────────────────
+// Phase 34.5-06 helpers: per-op seed + fractional delay line (R-25)
+// ───────────────────────────────────────────────────────────────────────────
+
+namespace detail_ops {
+
+/** Seed for a random op: the explicit p.seed, or one derived from the input
+ *  content and the op name, so the same input renders the same bytes. */
+inline std::uint64_t
+op_seed(const juce::AudioBuffer<float>& in, const OpParams& p, std::string_view op)
+{
+    if (p.seed != 0) return p.seed ^ ar_rand::hash_string(op);
+    return ar_rand::content_seed(in) ^ ar_rand::hash_string(op);
+}
+
+/** Circular delay line with a cubic-Hermite fractional read. read(d) returns
+ *  the signal d samples before the last pushed one; d is clamped to
+ *  [2, max_delay] so the four Hermite taps are always written history. */
+class FracDelay {
+public:
+    explicit FracDelay(double max_delay)
+        : max_delay_(std::max(2.0, max_delay)),
+          buf_((std::size_t) std::ceil(max_delay_) + 8, 0.0f)
+    {}
+
+    void push(float x) noexcept
+    {
+        last_ = (last_ + 1) % (int) buf_.size();
+        buf_[(std::size_t) last_] = x;
+    }
+
+    float read(double delay) const noexcept
+    {
+        delay = std::clamp(delay, 2.0, max_delay_);
+        const double pos = (double) last_ - delay;
+        const double fl  = std::floor(pos);
+        const float  t   = (float) (pos - fl);
+        const int    i0  = (int) fl;
+        const float ym1 = at(i0 - 1), y0 = at(i0), y1 = at(i0 + 1), y2 = at(i0 + 2);
+        const float c1 = 0.5f * (y1 - ym1);
+        const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+        const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+        return ((c3 * t + c2) * t + c1) * t + y0;
+    }
+
+private:
+    double             max_delay_;
+    std::vector<float> buf_;
+    int                last_ = 0;
+
+    float at(int i) const noexcept
+    {
+        const int n = (int) buf_.size();
+        return buf_[(std::size_t) (((i % n) + n) % n)];
+    }
+};
+
+} // namespace detail_ops
 
 // ───────────────────────────────────────────────────────────────────────────
 // Private helper
@@ -227,9 +290,11 @@ bass_boost(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 inline juce::AudioBuffer<float>
 eq_highpass(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 {
+    // 0 Hz (old default) builds a degenerate filter; above Nyquist is invalid.
+    const double cutoff = std::clamp(p.cutoff_hz, 20.0, 0.45 * sr);
     return engines::detail::apply_iir_filter(
         in,
-        juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.cutoff_hz));
+        juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) cutoff));
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -321,8 +386,9 @@ structural_cut(const juce::AudioBuffer<float>& in, double /*sr*/, const OpParams
     if (p.mode == "reverse") {
         std::reverse(segs.begin(), segs.end());
     } else if (p.mode == "shuffle") {
-        std::mt19937 rng(42);
-        std::shuffle(segs.begin(), segs.end(), rng);
+        // In-house shuffle: std::shuffle differs between standard libraries.
+        ar_rand::Rng rng(detail_ops::op_seed(in, p, "structural_cut"));
+        ar_rand::shuffle(segs, rng);
     } else if (p.mode == "repeat_first" && segs.size() > 1) {
         std::vector<std::pair<int,int>> woven;
         woven.reserve(segs.size() * 2);
@@ -431,31 +497,30 @@ delay_pingpong(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 inline juce::AudioBuffer<float>
 delay_tape(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 {
-    const int N    = in.getNumSamples();
-    const int ch   = in.getNumChannels();
-    const int base = std::max(1, std::min((int)std::round(p.delay_ms / 1000.0 * sr), (int)(sr * 2.0)));
-    const int buf_size = base * 2 + 4;
-    const float fb  = (float) std::clamp(p.feedback, 0.0, 0.95);
+    const int N  = in.getNumSamples();
+    const int ch = in.getNumChannels();
     const double wow_amp = p.wow_depth * sr;
+    // Base delay keeps the modulated delay >= 2 samples behind the last
+    // written one: the read never passes the write head (R-25).
+    const double base = std::max(
+        std::max(1.0, std::min(std::round(p.delay_ms / 1000.0 * sr), sr * 2.0)),
+        wow_amp + 3.0);
+    const float  fb  = (float) std::clamp(p.feedback, 0.0, 0.95);
     const double flutter_hz = p.flutter_rate;
 
     juce::AudioBuffer<float> out;
     out.makeCopyOf(in);
 
     for (int c = 0; c < ch; ++c) {
-        std::vector<float> buf(static_cast<size_t>(buf_size), 0.0f);
-        int write_pos = 0;
+        detail_ops::FracDelay line(base + wow_amp);
         float* d = out.getWritePointer(c);
 
         for (int i = 0; i < N; ++i) {
             const double mod = wow_amp * std::sin(2.0 * juce::MathConstants<double>::pi * flutter_hz * i / sr);
-            const int read_offset = base + (int)mod;
-            const int read_pos    = ((write_pos - read_offset) % buf_size + buf_size) % buf_size;
-
-            const float delayed = buf[static_cast<size_t>(read_pos)];
-            buf[static_cast<size_t>(write_pos)] = d[i] + fb * delayed;
+            // Read before writing: delay is counted from the previous sample.
+            const float delayed = line.read(base + mod - 1.0);
+            line.push(d[i] + fb * delayed);
             d[i] = juce::jlimit(-1.0f, 1.0f, d[i] + delayed);
-            write_pos = (write_pos + 1) % buf_size;
         }
     }
     return out;
@@ -463,14 +528,13 @@ delay_tape(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 
 // Reverse delay: reverses windows then applies feedback echo.
 inline juce::AudioBuffer<float>
-delay_reverse(const juce::AudioBuffer<float>& in, double /*sr*/, const OpParams& p)
+delay_reverse(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 {
     juce::AudioBuffer<float> out;
     out.makeCopyOf(in);
     const int N  = out.getNumSamples();
     const int ch = out.getNumChannels();
-    // window_samples: use delay_ms rounded to input samples (no sr conversion needed if 0)
-    const int win = std::max(1, std::min((int)(p.delay_ms * 44.1), N));  // rough: delay_ms * samples_per_ms
+    const int win = std::clamp((int) std::lround(p.delay_ms / 1000.0 * sr), 1, std::max(1, N));
     const float fb = (float) std::clamp(p.feedback, 0.0, 0.95);
 
     for (int c = 0; c < ch; ++c) {
@@ -655,35 +719,34 @@ vinyl_sim(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
     const int N  = out.getNumSamples();
     const int ch = out.getNumChannels();
 
-    // Wow modulation via circular buffer with modulated read pointer
+    // Wow: smoothly modulated fractional delay. base >= amplitude + 2, so the
+    // delay stays >= 2 samples and never reads ahead of the write head (R-25).
     const double wow_amp = p.wow_depth * sr;
-    const int buf_size = (int)(sr * 0.1) + 4;  // 100ms headroom
+    const double base    = wow_amp + 2.0;
 
-    static std::mt19937 vinyl_rng(12345u);
-    std::uniform_real_distribution<float> noise_dist(-1.0f, 1.0f);
-    std::uniform_real_distribution<double> crack_dist(0.0, 1.0);
+    // Per-render generator seeded from the input: same input, same crackle,
+    // and no shared state between parallel renders (R-25, R-44).
+    ar_rand::Rng rng(detail_ops::op_seed(in, p, "vinyl_sim"));
+    const int burst_len = std::max(1, (int) (sr * 0.005));  // 5 ms burst
 
     for (int c = 0; c < ch; ++c) {
-        std::vector<float> buf(static_cast<size_t>(buf_size), 0.0f);
-        int write_pos = 0;
+        detail_ops::FracDelay line(base + wow_amp);
         float* d = out.getWritePointer(c);
 
         int crack_burst = 0;  // samples remaining in current crackle burst
 
         for (int i = 0; i < N; ++i) {
-            // Wow: fractional delay via modulated read pointer
-            const double mod_offset = wow_amp * std::sin(2.0 * juce::MathConstants<double>::pi * p.wow_rate * i / sr);
-            const int read_pos = ((write_pos - 1 - (int)mod_offset) % buf_size + buf_size) % buf_size;
-            buf[static_cast<size_t>(write_pos)] = d[i];
-            d[i] = buf[static_cast<size_t>(read_pos)];
-            write_pos = (write_pos + 1) % buf_size;
+            const double mod = wow_amp * std::sin(2.0 * juce::MathConstants<double>::pi * p.wow_rate * i / sr);
+            line.push(d[i]);
+            d[i] = line.read(base + mod);
 
-            // Crackle bursts (Bernoulli event → 5ms noise burst)
+            // Crackle bursts (Bernoulli event → 5 ms noise burst)
             if (crack_burst > 0) {
-                d[i] = juce::jlimit(-1.0f, 1.0f, d[i] + (float)p.crackle_amount * noise_dist(vinyl_rng));
+                d[i] = juce::jlimit(-1.0f, 1.0f,
+                    d[i] + (float) (p.crackle_amount * rng.uniform(-1.0, 1.0)));
                 --crack_burst;
-            } else if (crack_dist(vinyl_rng) < 0.0001) {
-                crack_burst = (int)(sr * 0.005);  // 5ms burst
+            } else if (rng.uniform01() < 0.0001) {
+                crack_burst = burst_len;
             }
         }
     }

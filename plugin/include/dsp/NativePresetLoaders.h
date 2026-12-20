@@ -92,7 +92,7 @@ struct OpParamKeys {
             { "room_size",         &P::room_size,         0.0,     1.0     },
             { "interval_ms",       &P::interval_ms,       0.0,     10000.0 },
             { "db",                &P::db,               -24.0,    24.0    },
-            { "cutoff_hz",         &P::cutoff_hz,         0.0,     20000.0 },
+            { "cutoff_hz",         &P::cutoff_hz,         20.0,    20000.0 },
             { "division",          &P::division,          0.0625,  16.0    },
             { "min_gap_ms",        &P::min_gap_ms,        1.0,     5000.0  },
             { "threshold",         &P::threshold,         0.0,     1.0     },

@@ -5,7 +5,8 @@
 // Placement resolution + sample mixing using SongStructure from Phase 31.
 //
 // Pipeline:
-//   resolve_placement(anchor, SongStructure, SampleEntry) → position_sec
+//   resolve_placement(anchor, SongStructure, SampleEntry) → source position_sec
+//   resolve_output_placement(anchor, song, ArrangementMap, entry) → output sec
 //   load_and_stretch_sample(SampleEntry, target_sr, target_bpm, fmt) → AudioBuffer
 //   mix_sample_into(dest, sample, position_sec, sr, gain, fade_ms)
 //   apply_samples(dest, sr, dest_bpm, SongStructure, placements, fmt)
@@ -80,6 +81,94 @@ resolve_placement(const std::string& anchor,
                                                 : entry.duration_sec;
         return std::max(0.0, song.duration_seconds - dur);
     }
+    return 0.0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ArrangementMap — where each source range landed in the rearranged output
+// (Phase 34.5-06, REVIEW R-27). The structured remix reorders and loops
+// sections, so a source time is not an output time.
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct ArrangementSegment {
+    double src_start = 0.0;   // seconds in the source
+    double src_end   = 0.0;
+    double out_start = 0.0;   // seconds in the output
+};
+
+struct ArrangementMap {
+    std::vector<ArrangementSegment> segments;       // one per appended copy
+    std::vector<double>             out_bar_times;  // output bar grid
+    double                          out_duration = 0.0;
+
+    /** Record one appended copy of source bars [first_bar, end_bar) that
+     *  starts at src_start and lasts `length` seconds. */
+    void append(const analysis::SongStructure& song, int first_bar, int end_bar,
+                double src_start, double length)
+    {
+        const double out_start = out_duration;
+        segments.push_back({ src_start, src_start + length, out_start });
+        for (int b = std::max(0, first_bar);
+             b < end_bar && b < (int) song.bar_times.size(); ++b) {
+            const double t = song.bar_times[(size_t) b] - src_start;
+            if (t >= 0.0 && t < length) out_bar_times.push_back(out_start + t);
+        }
+        out_duration += length;
+    }
+};
+
+/** Output time of a source time: the first copy that contains it; if none
+ *  does, the start of the copy whose source range is nearest. An empty map
+ *  returns the source time unchanged. */
+inline double
+map_to_output(const ArrangementMap& map, double src_sec)
+{
+    if (map.segments.empty()) return src_sec;
+    for (const auto& seg : map.segments)
+        if (src_sec >= seg.src_start && src_sec < seg.src_end)
+            return seg.out_start + (src_sec - seg.src_start);
+
+    const ArrangementSegment* best = &map.segments.front();
+    double best_d = 1e300;
+    for (const auto& seg : map.segments) {
+        const double d = src_sec < seg.src_start ? seg.src_start - src_sec
+                                                 : src_sec - seg.src_end;
+        if (d < best_d) { best_d = d; best = &seg; }
+    }
+    return best->out_start;
+}
+
+/** Placement on the output timeline. "bar:N" / "phrase:N" count output bars
+ *  (a phrase is 4 bars), "end" is the output end; source-feature anchors
+ *  (drop, pre_drop, energy_peak, vocal_gap) are found in the source song and
+ *  mapped through the arrangement. Returns a negative value when the anchor
+ *  points past the output (caller skips the sample). */
+inline double
+resolve_output_placement(const std::string& anchor,
+                         const analysis::SongStructure& song,
+                         const ArrangementMap& map,
+                         const SampleEntry& entry)
+{
+    auto output_bar = [&](long n) {
+        if (n < 0 || n >= (long) map.out_bar_times.size()) return -1.0;
+        return map.out_bar_times[(size_t) n];
+    };
+    if (anchor.size() > 4 && anchor.substr(0, 4) == "bar:") {
+        try { return output_bar(std::stol(anchor.substr(4))); } catch (...) {}
+        return -1.0;
+    }
+    if (anchor.size() > 7 && anchor.substr(0, 7) == "phrase:") {
+        try { return output_bar(4 * std::stol(anchor.substr(7))); } catch (...) {}
+        return -1.0;
+    }
+    if (anchor == "end") {
+        const double dur = entry.end_sec > 0.0 ? entry.end_sec - entry.start_sec
+                                                : entry.duration_sec;
+        return std::max(0.0, map.out_duration - dur);
+    }
+    if (anchor == "pre_drop" || anchor == "drop" || anchor == "energy_peak"
+        || anchor == "vocal_gap")
+        return map_to_output(map, resolve_placement(anchor, song, entry));
     return 0.0;
 }
 

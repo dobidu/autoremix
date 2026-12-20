@@ -281,6 +281,41 @@ TEST_CASE("Sample placements land on the rearranged output", "[placement][R-27]"
     }
 }
 
+TEST_CASE("Arrangement map: output bars, source anchors and fallbacks", "[placement][R-27]")
+{
+    // Source: 12 bars of 2 s. Output: source bars 8-11 (16-24 s), then 0-3 twice.
+    autoremix::dsp::analysis::SongStructure song;
+    for (int b = 0; b < 12; ++b) song.bar_times.push_back(2.0 * b);
+    song.num_bars         = 12;
+    song.duration_seconds = 24.0;
+    song.energy_peaks     = { 9 };
+
+    smp::ArrangementMap map;
+    map.append(song, 8, 12, 16.0, 8.0);
+    map.append(song, 0, 4, 0.0, 8.0);
+    map.append(song, 0, 4, 0.0, 8.0);
+    REQUIRE(map.out_duration == 24.0);
+    REQUIRE(map.out_bar_times.size() == 12);
+
+    smp::SampleEntry e;
+    e.duration_sec = 2.0;
+    e.end_sec      = 2.0;
+    CHECK(smp::resolve_output_placement("bar:0", song, map, e) == 0.0);
+    CHECK(smp::resolve_output_placement("bar:5", song, map, e) == 10.0);
+    CHECK(smp::resolve_output_placement("bar:12", song, map, e) < 0.0);
+    CHECK(smp::resolve_output_placement("phrase:2", song, map, e) == 16.0);
+    CHECK(smp::resolve_output_placement("end", song, map, e) == 22.0);
+    CHECK(smp::resolve_output_placement("drop", song, map, e) == 2.0);   // bar 9 = 18 s → 2 s
+
+    // 1 s first appears in the second copy (output 8 s). 12 s is in no copy:
+    // the 16-24 s and 0-8 s ranges are both 4 s away, and the earlier copy
+    // wins (output 0 s). 13 s is nearer 16 s, 10 s is nearer 8 s.
+    CHECK(smp::map_to_output(map, 1.0) == 9.0);
+    CHECK(smp::map_to_output(map, 12.0) == 0.0);
+    CHECK(smp::map_to_output(map, 13.0) == 0.0);
+    CHECK(smp::map_to_output(map, 10.0) == 8.0);
+}
+
 // ── AC-4: empty stems are safe (R-28) ───────────────────────────────────────
 
 TEST_CASE("Mixers skip a stem that has channels but no samples", "[emptystem][R-28]")

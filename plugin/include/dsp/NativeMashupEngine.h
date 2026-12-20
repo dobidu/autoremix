@@ -66,31 +66,11 @@ namespace mashup_detail {
 inline juce::AudioBuffer<float>
 sum_stems(const separators::NativeStems& s)
 {
-    std::array<const juce::AudioBuffer<float>*, 4> arr = {
+    const std::array<const juce::AudioBuffer<float>*, 4> arr = {
         &s.vocals, &s.drums, &s.bass, &s.other
     };
-    int maxCh = 0, minN = INT32_MAX;
-    for (auto* b : arr) {
-        maxCh = std::max(maxCh, b->getNumChannels());
-        if (b->getNumSamples() > 0) minN = std::min(minN, b->getNumSamples());
-    }
-    if (maxCh == 0 || minN == INT32_MAX || minN == 0)
-        return juce::AudioBuffer<float>();
-
-    juce::AudioBuffer<float> out(maxCh, minN);
-    out.clear();
-    for (auto* b : arr) {
-        const int bCh = b->getNumChannels();
-        if (bCh == 0) continue;
-        for (int c = 0; c < maxCh; ++c) {
-            const int srcC = (bCh == 1) ? 0 : std::min(c, bCh - 1);
-            const float* pSrc = b->getReadPointer(srcC);
-            float*       qDst = out.getWritePointer(c);
-            for (int i = 0; i < minN; ++i)
-                qDst[i] += pSrc[i];
-        }
-    }
-    return out;
+    const std::array<float, 4> w = { 1.0f, 1.0f, 1.0f, 1.0f };
+    return mix_weighted(arr, w);
 }
 
 inline const juce::AudioBuffer<float>&

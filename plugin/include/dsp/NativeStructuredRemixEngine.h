@@ -60,7 +60,8 @@ resolve_anchor(const std::string& anchor,
 inline juce::AudioBuffer<float>
 extract_bars(const juce::AudioBuffer<float>& src, double sr,
              const analysis::SongStructure& s,
-             int start_bar, int length_bars)
+             int start_bar, int length_bars,
+             int* src_start_sample = nullptr, int* end_bar_out = nullptr)
 {
     const int N  = src.getNumSamples();
     const int ch = src.getNumChannels();
@@ -74,6 +75,9 @@ extract_bars(const juce::AudioBuffer<float>& src, double sr,
     const int samp_end   = (end_bar < s.num_bars)
         ? (int) std::round(s.bar_times[(size_t) end_bar] * sr)
         : N;
+
+    if (src_start_sample) *src_start_sample = samp_start;
+    if (end_bar_out)      *end_bar_out      = end_bar;
 
     const int len = std::max(0, std::min(samp_end, N) - samp_start);
     if (len <= 0) return juce::AudioBuffer<float>(ch, 0);
@@ -143,6 +147,7 @@ structured_remix(const separators::NativeStems& stems, double sr,
 
     // 3. Assemble arrangement
     juce::AudioBuffer<float> output(mix.getNumChannels(), 0);
+    samples::ArrangementMap arrangement;   // source → output times (R-27)
 
     for (const auto& slot : preset.structure.arrangement) {
         const int start_bar  = detail_structured::resolve_anchor(
@@ -151,16 +156,21 @@ structured_remix(const separators::NativeStems& stems, double sr,
             ? slot.length_bars
             : std::max(4, song.num_bars / (int) preset.structure.arrangement.size());
 
+        int src_start = 0, end_bar = 0;
         auto section = detail_structured::extract_bars(mix, sr, song,
-                                                       start_bar, length_bars);
+                                                       start_bar, length_bars,
+                                                       &src_start, &end_bar);
         if (section.getNumSamples() == 0) continue;
 
         detail_structured::apply_section_layer(section, slot.layer);
 
         // Loop slot.loop_count times
         const int loops = std::max(1, slot.loop_count);
-        for (int lp = 0; lp < loops; ++lp)
+        for (int lp = 0; lp < loops; ++lp) {
             detail_structured::append_buffer(output, section);
+            arrangement.append(song, std::clamp(start_bar, 0, song.num_bars - 1), end_bar,
+                               src_start / sr, section.getNumSamples() / sr);
+        }
     }
 
     if (output.getNumSamples() == 0)
@@ -199,9 +209,21 @@ structured_remix(const separators::NativeStems& stems, double sr,
                 continue;
             }
 
+            // Placements live on the output timeline, not the source (R-27).
+            const double pos = samples::resolve_output_placement(
+                spec.placement, song, arrangement, *entry);
+            juce::Logger::writeToLog("[SampleEngine] " + juce::String(spec.placement)
+                + " -> " + juce::String(pos, 2) + " s of "
+                + juce::String(arrangement.out_duration, 2) + " s");
+            if (pos < 0.0 || pos >= arrangement.out_duration) {
+                juce::Logger::writeToLog("[SampleEngine] placement outside the output, skipped: "
+                    + juce::String(spec.placement));
+                continue;
+            }
+
             samples::SamplePlacement pl;
             pl.entry        = *entry;
-            pl.position_sec = samples::resolve_placement(spec.placement, song, *entry);
+            pl.position_sec = pos;
             pl.gain         = spec.gain;
             pl.fade_ms      = spec.fade_ms;
             placements.push_back(std::move(pl));

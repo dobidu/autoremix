@@ -80,6 +80,10 @@ public:
             if (e.duration_sec > 0.0)
                 entries_.push_back(std::move(e));
         }
+        // Directory order depends on the filesystem; sort so auto-picking is
+        // reproducible (R-44).
+        std::stable_sort(entries_.begin(), entries_.end(),
+                         [](const SampleEntry& a, const SampleEntry& b) { return a.path < b.path; });
     }
 
     // Add a single file (useful for explicit template paths).
@@ -107,19 +111,24 @@ public:
     }
 
     // Entry with smallest |bpm - target_bpm| among entries in cat.
-    // Returns nullptr if no matching entries.
+    // Returns nullptr only if the category has no entries at all.
     const SampleEntry* find_nearest_bpm(double target_bpm,
                                          const std::string& cat = "") const
     {
+        // Ties keep the earlier entry (first by path after scan). A category
+        // with no BPM-tagged entries (risers, one-shots) returns its first
+        // entry instead of nothing.
         const SampleEntry* best = nullptr;
+        const SampleEntry* first_in_cat = nullptr;
         double best_diff = 1e30;
         for (const auto& e : entries_) {
             if (!cat.empty() && e.category != cat) continue;
+            if (!first_in_cat) first_in_cat = &e;
             if (e.bpm <= 0.0) continue;
             double diff = std::abs(e.bpm - target_bpm);
             if (diff < best_diff) { best_diff = diff; best = &e; }
         }
-        return best;
+        return best ? best : first_in_cat;
     }
 
     // Default user sample directory (cross-platform).

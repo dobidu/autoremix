@@ -104,28 +104,8 @@ dispatch_op(const std::string& name,
 inline juce::AudioBuffer<float>
 sum_buffers(const std::array<const juce::AudioBuffer<float>*, 4>& arr)
 {
-    int maxCh = 0, minN = INT32_MAX;
-    for (auto* b : arr) {
-        maxCh = std::max(maxCh, b->getNumChannels());
-        if (b->getNumSamples() > 0)
-            minN = std::min(minN, b->getNumSamples());
-    }
-    if (maxCh == 0 || minN == INT32_MAX) return juce::AudioBuffer<float>();
-
-    juce::AudioBuffer<float> out(maxCh, minN);
-    out.clear();
-    for (auto* b : arr) {
-        const int bCh = b->getNumChannels();
-        if (bCh == 0) continue;
-        for (int c = 0; c < maxCh; ++c) {
-            const int srcC = (bCh == 1) ? 0 : std::min(c, bCh - 1);
-            const float* pSrc = b->getReadPointer(srcC);
-            float*       qDst = out.getWritePointer(c);
-            for (int i = 0; i < minN; ++i)
-                qDst[i] += pSrc[i];
-        }
-    }
-    return out;
+    const std::array<float, 4> w = { 1.0f, 1.0f, 1.0f, 1.0f };
+    return mix_weighted(arr, w);
 }
 
 } // namespace detail
@@ -176,29 +156,14 @@ process_effect_chain(const separators::NativeStems& stemsIn,
     // Final weighted mix
     const std::array<float, 4> weights = { mix.vocals, mix.drums, mix.bass, mix.other };
 
-    int maxCh = 0, minN = INT32_MAX;
-    for (int i = 0; i < 4; ++i) {
-        maxCh = std::max(maxCh, arrays[i].getNumChannels());
-        if (arrays[i].getNumSamples() > 0)
-            minN = std::min(minN, arrays[i].getNumSamples());
-    }
-    if (maxCh == 0 || minN == INT32_MAX) return juce::AudioBuffer<float>();
-
-    juce::AudioBuffer<float> out(maxCh, minN);
-    out.clear();
     constexpr float invN = 1.0f / 4.0f;  // match v3 divide-by-len(STEM_NAMES)
-    for (int i = 0; i < 4; ++i) {
-        const float w = weights[(size_t) i] * invN;
-        const int bCh = arrays[i].getNumChannels();
-        if (bCh == 0) continue;
-        for (int c = 0; c < maxCh; ++c) {
-            const int srcC = (bCh == 1) ? 0 : std::min(c, bCh - 1);
-            const float* pSrc = arrays[i].getReadPointer(srcC);
-            float*       qDst = out.getWritePointer(c);
-            for (int j = 0; j < minN; ++j)
-                qDst[j] += pSrc[j] * w;
-        }
-    }
+    const std::array<const juce::AudioBuffer<float>*, 4> parts = {
+        &arrays[0], &arrays[1], &arrays[2], &arrays[3]
+    };
+    const std::array<float, 4> w = {
+        weights[0] * invN, weights[1] * invN, weights[2] * invN, weights[3] * invN
+    };
+    auto out = mix_weighted(parts, w);
     return out;
 }
 

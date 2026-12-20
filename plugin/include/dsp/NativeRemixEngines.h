@@ -27,6 +27,7 @@
 #include "TimePitchStretcher.h"
 #include "NativeAnalysis.h"
 #include "NativeAlgorithmicSeparator.h"
+#include "NativeStemMix.h"
 
 namespace autoremix::dsp::engines {
 
@@ -49,32 +50,8 @@ mix_stems_equal(const separators::NativeStems& s)
     const std::array<const juce::AudioBuffer<float>*, 4> arr = {
         &s.vocals, &s.drums, &s.bass, &s.other
     };
-
-    int maxCh = 0, minN = INT32_MAX;
-    for (auto* b : arr) {
-        maxCh = std::max(maxCh, b->getNumChannels());
-        if (b->getNumSamples() > 0)
-            minN = std::min(minN, b->getNumSamples());
-    }
-    if (maxCh == 0 || minN == INT32_MAX || minN == 0)
-        return juce::AudioBuffer<float>();
-
-    juce::AudioBuffer<float> out(maxCh, minN);
-    out.clear();
-    constexpr float invN = 1.0f / 4.0f;
-    for (auto* b : arr) {
-        const int bCh = b->getNumChannels();
-        if (bCh == 0) continue;
-        for (int c = 0; c < maxCh; ++c) {
-            // Mono → broadcast across all output channels
-            const int srcC = (bCh == 1) ? 0 : std::min(c, bCh - 1);
-            const float* p = b->getReadPointer(srcC);
-            float*       q = out.getWritePointer(c);
-            for (int i = 0; i < minN; ++i)
-                q[i] += p[i] * invN;
-        }
-    }
-    return out;
+    const std::array<float, 4> w = { 0.25f, 0.25f, 0.25f, 0.25f };
+    return mix_weighted(arr, w);
 }
 
 inline juce::AudioBuffer<float>
@@ -329,34 +306,11 @@ drum_and_bass(const separators::NativeStems& stems, double sr,
     auto other = stretch(otherIn, vocal_factor);
 
     // 6. Weighted mix
-    const std::array<std::pair<const juce::AudioBuffer<float>*, float>, 4> mix = {{
-        { &drums,  1.2f },
-        { &bass,   1.0f },
-        { &vocals, 0.7f },
-        { &other,  0.5f },
-    }};
-    int maxCh = 0, minN = INT32_MAX;
-    for (auto& [b, w] : mix) {
-        maxCh = std::max(maxCh, b->getNumChannels());
-        if (b->getNumSamples() > 0)
-            minN = std::min(minN, b->getNumSamples());
-    }
-    if (maxCh == 0 || minN == INT32_MAX || minN == 0) return juce::AudioBuffer<float>();
-
     constexpr float invSum = 1.0f / 3.4f;   // 1.2 + 1.0 + 0.7 + 0.5
-    juce::AudioBuffer<float> out(maxCh, minN);
-    out.clear();
-    for (auto& [b, w] : mix) {
-        const int bCh = b->getNumChannels();
-        if (bCh == 0) continue;
-        for (int c = 0; c < maxCh; ++c) {
-            const int srcC = (bCh == 1) ? 0 : std::min(c, bCh - 1);
-            const float* pSrc = b->getReadPointer(srcC);
-            float*       qDst = out.getWritePointer(c);
-            for (int i = 0; i < minN; ++i)
-                qDst[i] += pSrc[i] * w * invSum;
-        }
-    }
+    const std::array<const juce::AudioBuffer<float>*, 4> parts = { &drums, &bass, &vocals, &other };
+    const std::array<float, 4> w = { 1.2f * invSum, 1.0f * invSum, 0.7f * invSum, 0.5f * invSum };
+    auto out = mix_weighted(parts, w);
+    if (out.getNumSamples() == 0) return out;
 
     // 7. LUFS normalize
     analysis::normalize_lufs(out, sr, -14.0);

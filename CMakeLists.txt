@@ -7,24 +7,14 @@ set(CMAKE_CXX_STANDARD 20)
 # JUCE
 add_subdirectory(submodules/JUCE)
 
-# HTTP client (libcpr)
 include(FetchContent)
-set(LIBCPR_BUILD_SHARED OFF)
+# All third-party code is linked statically into the plugin, except ONNX
+# Runtime, which is bundled next to each plugin binary (34.5-07, R-29).
 set(BUILD_SHARED_LIBS OFF)
-# Required so libcpr.a can be linked into VST3 shared library (.so / .dylib)
+# Required so static libraries can be linked into the plugin shared objects.
 if(NOT WIN32)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
-# On Windows let cpr auto-detect WinHTTP; disable system curl requirement
-if(WIN32)
-  set(CPR_USE_SYSTEM_CURL OFF CACHE BOOL "" FORCE)
-endif()
-FetchContent_Declare(
-  cpr
-  GIT_REPOSITORY https://github.com/libcpr/cpr.git
-  GIT_TAG 0817715923c9705e68994eb52ef9df3f6845beba
-)
-FetchContent_MakeAvailable(cpr)
 
 # JSON
 FetchContent_Declare(
@@ -122,7 +112,13 @@ FetchContent_MakeAvailable(onnxruntime)
 add_library(onnxruntime SHARED IMPORTED GLOBAL)
 set_target_properties(onnxruntime PROPERTIES
   IMPORTED_LOCATION             "${onnxruntime_SOURCE_DIR}/${ORT_LIB_SUBPATH}"
-  INTERFACE_INCLUDE_DIRECTORIES "${onnxruntime_SOURCE_DIR}/${ORT_INCLUDE_SUBPATH}")
+  INTERFACE_INCLUDE_DIRECTORIES "${onnxruntime_SOURCE_DIR}/${ORT_INCLUDE_SUBPATH}"
+  # No ORT call at static-init time: OrtLoader.h loads the bundled library
+  # (Windows) and calls Ort::InitApi() before first use (34.5-07, R-29).
+  INTERFACE_COMPILE_DEFINITIONS ORT_API_MANUAL_INIT)
+# Directory holding the ORT shared libraries to bundle with each plugin format.
+get_filename_component(ORT_LIB_DIR "${onnxruntime_SOURCE_DIR}/${ORT_LIB_SUBPATH}" DIRECTORY)
+set(ORT_LIB_DIR "${ORT_LIB_DIR}" CACHE INTERNAL "")
 if(WIN32)
   # MSVC multi-config generators require IMPORTED_IMPLIB for SHARED IMPORTED targets.
   set_target_properties(onnxruntime PROPERTIES

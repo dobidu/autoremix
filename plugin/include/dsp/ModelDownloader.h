@@ -18,11 +18,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <cstdint>
-#include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 
-#include <cpr/cpr.h>
 #include <juce_core/juce_core.h>
 #include <juce_cryptography/juce_cryptography.h>
 
@@ -76,36 +75,61 @@ inline bool size_is_plausible(const juce::File& f)
     return sz >= kHtdemucsMinBytes && sz <= kHtdemucsMaxBytes;
 }
 
-// Streaming download via libcpr → write straight to file. Yields the
-// in-flight progress fraction to the optional caller callback.
+// Streaming download via juce::URL (34.5-07, R-29): NSURLSession on macOS,
+// WinINet on Windows, the system libcurl on Linux. No bundled curl/OpenSSL.
+// Writes straight to `out_file` and reports the fraction done when the size
+// is known; returns false on any network, HTTP or file error.
 inline bool download_with_progress(
     const std::string& url,
     const juce::File&  out_file,
     std::function<void(double)> progress_cb)
 {
-    std::ofstream out(out_file.getFullPathName().toStdString(),
-                      std::ios::binary | std::ios::trunc);
-    if (!out.is_open())
+    int status_code = 0;
+    const auto opts = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+                          .withConnectionTimeoutMs(15000)
+                          .withNumRedirectsToFollow(8)
+                          .withStatusCode(&status_code);
+    std::unique_ptr<juce::InputStream> in;
+    try {
+        in = juce::URL(juce::String(url)).createInputStream(opts);
+    } catch (...) {
+        return false;
+    }
+    if (in == nullptr)
+        return false;
+    // file:// streams have no HTTP status; anything else must be 2xx.
+    if (status_code != 0 && (status_code < 200 || status_code >= 300))
         return false;
 
-    cpr::Response r = cpr::Download(
-        out,
-        cpr::Url{url},
-        cpr::ProgressCallback{
-            [&progress_cb](cpr::cpr_off_t downloadTotal,
-                           cpr::cpr_off_t downloadNow,
-                           cpr::cpr_off_t /*uploadTotal*/,
-                           cpr::cpr_off_t /*uploadNow*/,
-                           intptr_t /*userdata*/) -> bool {
-                if (progress_cb && downloadTotal > 0) {
-                    progress_cb(static_cast<double>(downloadNow)
-                                / static_cast<double>(downloadTotal));
-                }
-                return true; // keep going
-            }});
+    out_file.deleteFile();
+    juce::FileOutputStream out(out_file);
+    if (!out.openedOk())
+        return false;
 
-    out.close();
-    return r.status_code >= 200 && r.status_code < 300;
+    const std::int64_t total = in->getTotalLength();
+    std::int64_t done = 0;
+    juce::HeapBlock<char> chunk(1 << 20);
+    for (;;) {
+        const int n = in->read(chunk.get(), 1 << 20);
+        if (n < 0) return false;
+        if (n == 0) {
+            if (in->isExhausted()) break;
+            continue;
+        }
+        if (!out.write(chunk.get(), (size_t) n))
+            return false;
+        done += n;
+        if (progress_cb && total > 0)
+            progress_cb(std::min(1.0, (double) done / (double) total));
+    }
+    out.flush();
+    if (out.getStatus().failed())
+        return false;
+    if (total > 0 && done != total)
+        return false;
+    if (progress_cb && total <= 0)
+        progress_cb(1.0);
+    return true;
 }
 
 } // namespace detail

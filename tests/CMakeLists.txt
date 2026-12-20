@@ -88,6 +88,7 @@ add_executable(autoremix_plugin_tests
   plugin/test_processor_audio.cpp
   plugin/docs_screenshots.cpp
   plugin/test_job_sample_rate.cpp
+  plugin/test_model_download.cpp
 )
 
 target_include_directories(autoremix_plugin_tests PRIVATE

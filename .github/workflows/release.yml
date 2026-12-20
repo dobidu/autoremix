@@ -1,250 +1,153 @@
 name: Release
 
+# Tags publish a GitHub Release. A manual run (workflow_dispatch) builds,
+# packages and verifies every variant without publishing anything.
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  # Zip label: the tag on a release, the commit otherwise.
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('dev-{0}', github.sha) }}
+
 jobs:
-  # ── Linux VST3 + Standalone ──────────────────────────────────────────────────
-  build-linux:
-    runs-on: ubuntu-22.04
+  build:
+    name: build-${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: linux,       os: ubuntu-22.04,   gpu: OFF }
+          - { variant: linux-gpu,   os: ubuntu-22.04,   gpu: ON  }
+          - { variant: macos,       os: macos-14,       gpu: OFF }
+          - { variant: macos-gpu,   os: macos-14,       gpu: ON  }
+          - { variant: windows,     os: windows-latest, gpu: OFF }
+          - { variant: windows-gpu, os: windows-latest, gpu: ON  }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install system dependencies
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y \
-            cmake ninja-build \
+            cmake ninja-build xvfb zip \
             libasound2-dev libfreetype6-dev libfontconfig1-dev \
             libx11-dev libxinerama-dev libxcursor-dev libxrandr-dev \
             libxcomposite-dev libxext-dev \
             libgl1-mesa-dev libglu1-mesa-dev \
             libcurl4-openssl-dev
 
-      - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
 
-      - name: Build
-        run: cmake --build build --parallel
+      - name: Configure (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: >
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DAUTOREMIX_GPU=${{ matrix.gpu }}
+          -DAUTOREMIX_BUILD_TESTS=OFF -DAUTOREMIX_BUILD_SCRATCH=OFF
 
-      - name: Package
-        run: |
-          mkdir -p dist/AutoRemix-linux
-          cp -r build/plugin/AutoRemix_artefacts/Release/VST3/AutoRemix.vst3 \
-                dist/AutoRemix-linux/
-          cp -r build/plugin/AutoRemix_artefacts/Release/LV2/AutoRemix.lv2 \
-                dist/AutoRemix-linux/
-          cp    build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix \
-                dist/AutoRemix-linux/
-          cp    README.md LICENSE dist/AutoRemix-linux/
-          cd dist
-          zip -r AutoRemix-linux-${{ github.ref_name }}.zip AutoRemix-linux/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AutoRemix-linux
-          path: dist/AutoRemix-linux-${{ github.ref_name }}.zip
-
-  # ── macOS VST3 + AU + Standalone ────────────────────────────────────────────
-  build-macos:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build tools
-        run: brew install cmake ninja
-
-      - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Package
-        run: |
-          mkdir -p dist/AutoRemix-macos
-          cp -r build/plugin/AutoRemix_artefacts/Release/VST3/AutoRemix.vst3 \
-                dist/AutoRemix-macos/
-          cp -r build/plugin/AutoRemix_artefacts/Release/AU/AutoRemix.component \
-                dist/AutoRemix-macos/
-          cp -r build/plugin/AutoRemix_artefacts/Release/LV2/AutoRemix.lv2 \
-                dist/AutoRemix-macos/
-          cp -r build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix.app \
-                dist/AutoRemix-macos/
-          cp    README.md LICENSE dist/AutoRemix-macos/
-          cd dist
-          zip -r AutoRemix-macos-${{ github.ref_name }}.zip AutoRemix-macos/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AutoRemix-macos
-          path: dist/AutoRemix-macos-${{ github.ref_name }}.zip
-
-  # ── Windows VST3 + Standalone ────────────────────────────────────────────────
-  build-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          cmake -B build -DAUTOREMIX_GPU=${{ matrix.gpu }}
+          -DAUTOREMIX_BUILD_TESTS=OFF -DAUTOREMIX_BUILD_SCRATCH=OFF
 
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Package
+      - name: Package (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: tools/package.sh ${{ matrix.variant }} build/plugin/AutoRemix_artefacts/Release "$VERSION" dist
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tools/package.ps1 -Variant ${{ matrix.variant }} -Artefacts build\plugin\AutoRemix_artefacts\Release -Version $env:VERSION -Out dist
+
+      # ── Verify the zip as a user would get it: unpacked away from the build ──
+      - name: Unpack into a clean folder (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/clean"
+          unzip -q "dist/AutoRemix-${{ matrix.variant }}-$VERSION.zip" -d "$RUNNER_TEMP/clean"
+          for f in LICENSE THIRD_PARTY_NOTICES.md licenses/AGPL-3.0.txt; do
+            test -s "$RUNNER_TEMP/clean/AutoRemix-${{ matrix.variant }}/$f"
+          done
+
+      - name: Unpack into a clean folder (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist\AutoRemix-windows | Out-Null
-          Copy-Item -Recurse `
-            build\plugin\AutoRemix_artefacts\Release\VST3\AutoRemix.vst3 `
-            dist\AutoRemix-windows\
-          Copy-Item `
-            build\plugin\AutoRemix_artefacts\Release\Standalone\AutoRemix.exe `
-            dist\AutoRemix-windows\
-          Copy-Item `
-            build\_deps\onnxruntime-src\lib\onnxruntime.dll `
-            dist\AutoRemix-windows\
-          Copy-Item README.md, LICENSE dist\AutoRemix-windows\
-          Compress-Archive -Path dist\AutoRemix-windows `
-            -DestinationPath dist\AutoRemix-windows-${{ github.ref_name }}.zip
+          $clean = Join-Path $env:RUNNER_TEMP 'clean'
+          Expand-Archive "dist\AutoRemix-${{ matrix.variant }}-$env:VERSION.zip" -DestinationPath $clean
+          foreach ($f in 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses\AGPL-3.0.txt') {
+            if (-not (Test-Path (Join-Path $clean "AutoRemix-${{ matrix.variant }}\$f"))) { throw "missing $f" }
+          }
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AutoRemix-windows
-          path: dist/AutoRemix-windows-${{ github.ref_name }}.zip
+      - name: Verify bundle (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: tools/verify_bundle.sh "$RUNNER_TEMP/clean/AutoRemix-${{ matrix.variant }}" "$GITHUB_WORKSPACE" /opt/homebrew /usr/local/opt
 
-  # ── Linux VST3 + Standalone (GPU / CUDA EP) ─────────────────────────────────
-  build-linux-gpu:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y \
-            cmake ninja-build \
-            libasound2-dev libfreetype6-dev libfontconfig1-dev \
-            libx11-dev libxinerama-dev libxcursor-dev libxrandr-dev \
-            libxcomposite-dev libxext-dev \
-            libgl1-mesa-dev libglu1-mesa-dev \
-            libcurl4-openssl-dev
-
-      - name: Configure (GPU)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUTOREMIX_GPU=ON
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Package
-        run: |
-          mkdir -p dist/AutoRemix-linux-gpu
-          cp -r build/plugin/AutoRemix_artefacts/Release/VST3/AutoRemix.vst3 \
-                dist/AutoRemix-linux-gpu/
-          cp -r build/plugin/AutoRemix_artefacts/Release/LV2/AutoRemix.lv2 \
-                dist/AutoRemix-linux-gpu/
-          cp    build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix \
-                dist/AutoRemix-linux-gpu/
-          cp    README.md LICENSE dist/AutoRemix-linux-gpu/
-          cd dist
-          zip -r AutoRemix-linux-gpu-${{ github.ref_name }}.zip AutoRemix-linux-gpu/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AutoRemix-linux-gpu
-          path: dist/AutoRemix-linux-gpu-${{ github.ref_name }}.zip
-
-  # ── Windows VST3 + Standalone (GPU / DirectML EP) ───────────────────────────
-  build-windows-gpu:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Configure (GPU)
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DAUTOREMIX_GPU=ON
-
-      - name: Build
-        run: cmake --build build --config Release --parallel
-
-      - name: Package
+      - name: Verify bundle (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist\AutoRemix-windows-gpu | Out-Null
-          Copy-Item -Recurse `
-            build\plugin\AutoRemix_artefacts\Release\VST3\AutoRemix.vst3 `
-            dist\AutoRemix-windows-gpu\
-          Copy-Item `
-            build\plugin\AutoRemix_artefacts\Release\Standalone\AutoRemix.exe `
-            dist\AutoRemix-windows-gpu\
-          Copy-Item `
-            build\_deps\onnxruntime-src\runtimes\win-x64\native\onnxruntime.dll `
-            dist\AutoRemix-windows-gpu\
-          # DirectML.dll is a Windows OS component — no bundling needed.
-          Copy-Item README.md, LICENSE dist\AutoRemix-windows-gpu\
-          Compress-Archive -Path dist\AutoRemix-windows-gpu `
-            -DestinationPath dist\AutoRemix-windows-gpu-${{ github.ref_name }}.zip
+          $vst = Join-Path $env:RUNNER_TEMP 'clean\AutoRemix-${{ matrix.variant }}\AutoRemix.vst3\Contents\x86_64-win'
+          if (-not (Test-Path (Join-Path $vst 'onnxruntime.dll'))) { throw 'onnxruntime.dll missing from the VST3 bundle' }
+          $imports = dumpbin /imports (Join-Path $vst 'AutoRemix.vst3') | Out-String
+          if ($imports -notmatch '(?s)Section contains the following delay load imports.*onnxruntime\.dll') {
+            throw 'onnxruntime.dll is not delay-loaded'
+          }
+          Write-Output 'ok  VST3 bundle carries onnxruntime.dll and delay-loads it'
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AutoRemix-windows-gpu
-          path: dist/AutoRemix-windows-gpu-${{ github.ref_name }}.zip
-
-  # ── macOS VST3 + AU + Standalone (GPU / CoreML EP) ──────────────────────────
-  build-macos-gpu:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build tools
-        run: brew install cmake ninja
-
-      - name: Configure (GPU / CoreML)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUTOREMIX_GPU=ON
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Package
+      - name: pluginval (Linux)
+        if: runner.os == 'Linux'
         run: |
-          mkdir -p dist/AutoRemix-macos-gpu
-          cp -r build/plugin/AutoRemix_artefacts/Release/VST3/AutoRemix.vst3 \
-                dist/AutoRemix-macos-gpu/
-          cp -r build/plugin/AutoRemix_artefacts/Release/AU/AutoRemix.component \
-                dist/AutoRemix-macos-gpu/
-          cp -r build/plugin/AutoRemix_artefacts/Release/LV2/AutoRemix.lv2 \
-                dist/AutoRemix-macos-gpu/
-          cp -r build/plugin/AutoRemix_artefacts/Release/Standalone/AutoRemix.app \
-                dist/AutoRemix-macos-gpu/
-          cp    README.md LICENSE dist/AutoRemix-macos-gpu/
-          cd dist
-          zip -r AutoRemix-macos-gpu-${{ github.ref_name }}.zip AutoRemix-macos-gpu/
+          curl -fsSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pv.zip -d pv
+          xvfb-run -a pv/pluginval --strictness-level 5 --validate \
+            "$RUNNER_TEMP/clean/AutoRemix-${{ matrix.variant }}/AutoRemix.vst3"
+
+      - name: pluginval (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pv.zip -d pv
+          pv/pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate \
+            "$RUNNER_TEMP/clean/AutoRemix-${{ matrix.variant }}/AutoRemix.vst3"
+
+      - name: pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv
+          .\pv\pluginval.exe --strictness-level 5 --validate (Join-Path $env:RUNNER_TEMP 'clean\AutoRemix-${{ matrix.variant }}\AutoRemix.vst3')
+          if ($LASTEXITCODE -ne 0) { throw "pluginval failed ($LASTEXITCODE)" }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoRemix-macos-gpu
-          path: dist/AutoRemix-macos-gpu-${{ github.ref_name }}.zip
+          name: AutoRemix-${{ matrix.variant }}
+          path: dist/AutoRemix-${{ matrix.variant }}-${{ env.VERSION }}.zip
 
-  # ── Publish GitHub Release ───────────────────────────────────────────────────
+  # ── Publish GitHub Release (tags only) ──────────────────────────────────────
   publish-release:
-    needs: [build-linux, build-macos, build-windows, build-linux-gpu, build-windows-gpu, build-macos-gpu]
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -263,34 +166,36 @@ jobs:
           body: |
             ## AutoRemix ${{ github.ref_name }}
 
-            Single-binary plugin. No Python required.
+            Native plugin (VST3, AU, LV2, Standalone). No Python required.
 
             ### Installation
 
-            **VST3**: copy `AutoRemix.vst3` to your DAW's VST3 folder:
+            Copy each bundle as a whole: the ONNX Runtime library inside it must stay
+            next to the plugin binary.
+
+            **VST3**: copy `AutoRemix.vst3` to your plugin folder:
             - Linux: `~/.vst3/`
             - macOS: `~/Library/Audio/Plug-Ins/VST3/`
             - Windows: `C:\Program Files\Common Files\VST3\`
 
             **AU** (macOS only): copy `AutoRemix.component` to `~/Library/Audio/Plug-Ins/Components/`
-            > macOS 13+: go to System Settings → Privacy & Security → allow AutoRemix
+            > The bundles are not notarised. On macOS 13+, allow AutoRemix in System Settings → Privacy & Security.
 
-            **Standalone**: run `AutoRemix` (Linux/macOS) or `AutoRemix.exe` (Windows) directly.
-
-            ### ML Stem Separation (Demucs)
-            On first use of "Demucs (ML)" mode, the plugin automatically downloads
-            the htdemucs model (~353 MB). Subsequent launches use the cached model.
-            No manual installation needed.
+            **Standalone**: Linux, run `Standalone/AutoRemix` (keep the folder's files together);
+            macOS, `AutoRemix.app`; Windows, `Standalone\AutoRemix.exe`.
 
             ### Requirements
-            No external dependencies. Everything is bundled in the binary.
+            - Linux: x86-64, glibc 2.35+ (Ubuntu 22.04 / Debian 12 or newer), ALSA, `libcurl4` (model download).
+              GPU build: CUDA 12 + cuDNN 9.
+            - macOS: 12 or newer. GPU build: Apple Silicon (CoreML).
+            - Windows: 10 or newer, x64. GPU build: DirectX 12 GPU (DirectML).
 
-            ### What's new
-            See [CHANGELOG](https://github.com/dobidu/autoremix/commits/native) for details.
+            ### ML stem separation (Demucs)
+            On first use of "Demucs (ML)", the plugin downloads the htdemucs model
+            (~353 MB), checks its SHA-256 and caches it.
+
+            ### Licence
+            AGPL-3.0-or-later. Third-party notices and licence texts are in each zip
+            (`THIRD_PARTY_NOTICES.md`, `licenses/`).
           files: |
-            artifacts/AutoRemix-linux/AutoRemix-linux-${{ github.ref_name }}.zip
-            artifacts/AutoRemix-macos/AutoRemix-macos-${{ github.ref_name }}.zip
-            artifacts/AutoRemix-windows/AutoRemix-windows-${{ github.ref_name }}.zip
-            artifacts/AutoRemix-linux-gpu/AutoRemix-linux-gpu-${{ github.ref_name }}.zip
-            artifacts/AutoRemix-windows-gpu/AutoRemix-windows-gpu-${{ github.ref_name }}.zip
-            artifacts/AutoRemix-macos-gpu/AutoRemix-macos-gpu-${{ github.ref_name }}.zip
+            artifacts/AutoRemix-*/AutoRemix-*.zip

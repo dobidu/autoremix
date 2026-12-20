@@ -53,12 +53,12 @@ juce_add_plugin(AutoRemix
   FORMATS VST3 AU LV2 Standalone
   LV2URI "https://github.com/dobidu/autoremix"
   PRODUCT_NAME "AutoRemix"
+  NEEDS_CURL TRUE   # model download via juce::URL; system libcurl on Linux
 )
 
 target_sources(AutoRemix PRIVATE
   src/AutoRemixProcessor.cpp
   src/AutoRemixEditor.cpp
-  src/separators/SpleeterSeparator.cpp
   src/separators/AlgorithmicSeparator.cpp
   src/engines/ChoppedAndScrewedEngine.cpp
   src/engines/SlowedReverbEngine.cpp
@@ -72,7 +72,6 @@ target_include_directories(AutoRemix PRIVATE
 
 target_compile_definitions(AutoRemix PUBLIC
   JUCE_WEB_BROWSER=0
-  JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_USE_MP3AUDIOFORMAT=1
   $<$<PLATFORM_ID:Windows>:NOMINMAX WIN32_LEAN_AND_MEAN>
@@ -88,7 +87,6 @@ target_link_libraries(AutoRemix PRIVATE
   juce::juce_gui_extra
   juce::juce_dsp
   juce::juce_cryptography
-  cpr::cpr
   nlohmann_json::nlohmann_json
   rubberband
   onnxruntime
@@ -97,19 +95,77 @@ target_link_libraries(AutoRemix PRIVATE
   juce::juce_recommended_warning_flags
 )
 
-if(AUTOREMIX_GPU)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # CUDA EP providers are loaded via dlopen by ORT at runtime.
-    # Copy them next to the built plugin so ORT's default search path finds them.
-    foreach(_ep_lib
-        "${onnxruntime_SOURCE_DIR}/lib/libonnxruntime_providers_shared.so"
-        "${onnxruntime_SOURCE_DIR}/lib/libonnxruntime_providers_cuda.so")
-      if(EXISTS "${_ep_lib}")
-        add_custom_command(TARGET AutoRemix POST_BUILD
-          COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_ep_lib}" "$<TARGET_FILE_DIR:AutoRemix>"
-          COMMENT "Copying CUDA EP provider: ${_ep_lib}")
-      endif()
-    endforeach()
-  endif()
+# ── ONNX Runtime inside every plugin format (34.5-07, R-29) ─────────────────
+# Each format gets its own copy of the ORT shared libraries next to its
+# binary, and finds them by a relative path only, so a release zip loads on a
+# machine without the build tree:
+#   Linux    RUNPATH $ORIGIN
+#   macOS    @loader_path/../Frameworks (bundles) or @loader_path (LV2)
+#   Windows  onnxruntime.dll delay-loaded and loaded by full path from the
+#            plugin's folder (OrtLoader.h)
+# The copy runs PRE_LINK: the LV2 helper executes the LV2 binary right after
+# linking, so ORT must already sit next to it.
+if(WIN32)
+  file(GLOB _ort_libs "${ORT_LIB_DIR}/*.dll")
+elseif(APPLE)
+  # Only the versioned file: its install name (@rpath/libonnxruntime.<ver>.dylib)
+  # is what the plugin binary references; the unversioned name is a symlink.
+  set(_ort_libs "${ORT_LIB_DIR}/libonnxruntime.${ORT_VERSION}.dylib")
+else()
+  # The binary NEEDs the SONAME (libonnxruntime.so.1); providers are dlopen'ed.
+  file(GLOB _ort_libs "${ORT_LIB_DIR}/libonnxruntime_providers_*.so")
 endif()
+
+function(autoremix_bundle_ort fmt_target _kind)
+  if(NOT TARGET ${fmt_target})
+    return()
+  endif()
+
+  if(APPLE AND NOT _kind STREQUAL "LV2")
+    set(_dest "$<TARGET_FILE_DIR:${fmt_target}>/../Frameworks")
+    set(_rpath "@loader_path/../Frameworks")
+  elseif(APPLE)
+    set(_dest "$<TARGET_FILE_DIR:${fmt_target}>")
+    set(_rpath "@loader_path")
+  else()
+    set(_dest "$<TARGET_FILE_DIR:${fmt_target}>")
+    set(_rpath "$ORIGIN")
+  endif()
+
+  add_custom_command(TARGET ${fmt_target} PRE_LINK
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_dest}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_libs} "${_dest}"
+    COMMENT "Bundling ONNX Runtime into ${fmt_target}"
+    VERBATIM)
+  if(NOT WIN32 AND NOT APPLE)
+    # Copy the real file under its SONAME (no symlinks inside release zips).
+    add_custom_command(TARGET ${fmt_target} PRE_LINK
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${ORT_LIB_DIR}/libonnxruntime.so.${ORT_VERSION}" "${_dest}/libonnxruntime.so.1"
+      VERBATIM)
+  endif()
+
+  if(WIN32)
+    target_link_options(${fmt_target} PRIVATE "/DELAYLOAD:onnxruntime.dll")
+    target_link_libraries(${fmt_target} PRIVATE delayimp)
+  else()
+    # Only the relative path: no absolute build directory in the binary.
+    set_target_properties(${fmt_target} PROPERTIES
+      BUILD_WITH_INSTALL_RPATH ON
+      INSTALL_RPATH "${_rpath}")
+    if(NOT APPLE)
+      target_link_options(${fmt_target} PRIVATE "LINKER:--enable-new-dtags")
+    endif()
+  endif()
+
+  if(APPLE AND NOT _kind STREQUAL "LV2")
+    # Copying a dylib into a signed bundle invalidates the ad-hoc signature.
+    add_custom_command(TARGET ${fmt_target} POST_BUILD
+      COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:${fmt_target}>"
+      VERBATIM)
+  endif()
+endfunction()
+
+foreach(_fmt VST3 AU LV2 Standalone)
+  autoremix_bundle_ort(AutoRemix_${_fmt} ${_fmt})
+endforeach()

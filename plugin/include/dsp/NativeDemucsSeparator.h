@@ -41,6 +41,7 @@
 #include <juce_core/juce_core.h>
 
 #include "NativeAlgorithmicSeparator.h"   // separators::NativeStems
+#include "OrtLoader.h"
 
 namespace autoremix::dsp::separators {
 
@@ -159,6 +160,11 @@ separate_demucs(const juce::AudioBuffer<float>& input,
     }
     if (input.getNumSamples() <= 0) {
         result.error = "Empty input buffer";
+        return result;
+    }
+    // Bundled ONNX Runtime + manual API init (34.5-07, R-29).
+    if (const auto loaded = ort::ensure_ort_loaded(); loaded.failed()) {
+        result.error = loaded.getErrorMessage();
         return result;
     }
 

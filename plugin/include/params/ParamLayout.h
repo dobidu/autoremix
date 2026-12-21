@@ -13,8 +13,9 @@
 
 namespace autoremix::params {
 
-/** Saved with the plugin state; 34.5-09 adds migration from older versions. */
-inline constexpr int kStateVersion = 1;
+/** Saved with the plugin state. 1 = parameters only (34.5-08); 2 = + session
+ *  (34.5-09, session/SessionState.h, which migrates older states). */
+inline constexpr int kStateVersion = 2;
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout make_layout()
 {

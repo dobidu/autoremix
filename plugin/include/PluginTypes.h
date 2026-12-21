@@ -13,6 +13,8 @@ struct StemPaths {
     std::filesystem::path bass;
     std::filesystem::path other;
     bool valid = false;
+    std::string source_hash;    // SHA-256 of the source file (34.5-09 stem cache)
+    std::string separator_id;   // separator that made these stems
 };
 
 // --- Remix parameters ---

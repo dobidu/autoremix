@@ -4,8 +4,10 @@
 #include "jobs/JobRunner.h"
 #include "audio/ClipPlayer.h"
 #include "params/ParamLayout.h"
+#include "session/SessionState.h"
 #include <array>
 #include <functional>
+#include <mutex>
 
 class AutoRemixAudioProcessorEditor;
 
@@ -48,6 +50,11 @@ public:
     // format manager goes away.
     autoremix::jobs::JobRunner& getJobRunner() { return jobs_; }
 
+    // Session state (plan 34.5-09): what was loaded and made, saved with the
+    // plugin state. Any thread (hosts may save off the message thread).
+    autoremix::session::Session getSession() const;
+    void                        setSession(autoremix::session::Session s);
+
     // Preview playback — original or remix, exclusive
     void loadPreviewFile(const juce::File& f);
     void togglePreview();
@@ -78,6 +85,9 @@ private:
                                                  autoremix::params::make_layout() };
     // Cached for the audio thread (atomic reads, no lookups per block).
     std::array<std::atomic<float>*, 4> stem_gain_ {}, stem_mute_ {}, stem_solo_ {};
+
+    mutable std::mutex          session_mutex_;
+    autoremix::session::Session session_;
 
     // ── Preview / stem playback (plan 34.5-03) ────────────────────────────────
     // Lock-free engine for the audio thread; clips decoded on the job runner;

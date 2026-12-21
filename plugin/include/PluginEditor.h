@@ -56,6 +56,8 @@ private:
     // ── Screen infrastructure ─────────────────────────────────────────────────
     ScreenContext                ctx_;
     std::unique_ptr<ScreenBase>  screen_;
+    ScreenId                     current_screen_ = ScreenId::Empty;
+    bool                         relink_pending_ = false;   // missing source file: dialog open
     juce::ComponentAnimator      screen_animator_;
 
     void loadFile();

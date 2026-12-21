@@ -258,6 +258,18 @@ void AutoRemixAudioProcessor::setStateInformation(const void* data, int size)
     params_.replaceState(juce::ValueTree::fromXml(*xml));
 }
 
+autoremix::session::Session AutoRemixAudioProcessor::getSession() const
+{
+    std::lock_guard<std::mutex> lk(session_mutex_);
+    return session_;
+}
+
+void AutoRemixAudioProcessor::setSession(autoremix::session::Session s)
+{
+    std::lock_guard<std::mutex> lk(session_mutex_);
+    session_ = std::move(s);
+}
+
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new AutoRemixAudioProcessor();

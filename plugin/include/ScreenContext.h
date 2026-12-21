@@ -9,6 +9,7 @@
 #include "PluginTypes.h"
 #include "dsp/NativeAnalysis.h"
 #include "jobs/JobRunner.h"
+#include "session/SessionState.h"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ScreenId — identifies which screen is currently displayed in the main area.
@@ -34,6 +35,16 @@ struct ScreenContext {
     juce::String           detected_key;
     autoremix::StemPaths   stems;         // populated after separation completes
     juce::String           output_path;   // populated after render completes
+    autoremix::session::FileStamp stamp;  // of file_path, once analysed (34.5-09)
+
+    // ── Session (plan 34.5-09) ────────────────────────────────────────────────
+    // Screens call this after changing the file, analysis, stems or output;
+    // the editor copies them into the processor's session (saved with the
+    // plugin state). Navigation also copies them.
+    std::function<void()> session_changed;
+    // Set by the editor when it restores a finished remix: ScreenRender opens
+    // on its done state instead of rendering again.
+    bool render_restored = false;
 
     // ── Registry data (populated from sidecar on connect) ─────────────────────
     std::vector<autoremix::PresetInfo>    presets;
@@ -87,6 +98,7 @@ struct ScreenContext {
     float                detected_bpm_b = 120.0f;
     juce::String         detected_key_b;
     autoremix::StemPaths stems_b;
+    autoremix::session::FileStamp stamp_b;
     bool                 mashup_mode_separating = false;  // ScreenSeparating reads this
     bool                 render_is_mashup       = false;  // ScreenRender reads this
     juce::String         mashup_output_path;

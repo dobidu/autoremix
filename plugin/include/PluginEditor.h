@@ -57,7 +57,23 @@ private:
     ScreenContext                ctx_;
     std::unique_ptr<ScreenBase>  screen_;
     ScreenId                     current_screen_ = ScreenId::Empty;
-    bool                         relink_pending_ = false;   // missing source file: dialog open
+
+    // ── Session restore (plan 34.5-09) ────────────────────────────────────────
+    // The processor owns the session; the editor fills ScreenContext from it
+    // when it opens and copies ScreenContext back when screens change it.
+    // Until a restore is settled (hash check, relink) nothing is copied back,
+    // so the saved session is never overwritten by a half-restored one.
+    bool session_ready_  = false;
+    bool relink_pending_ = false;   // source file missing: relink panel shown
+    struct RelinkPanel;
+    std::unique_ptr<RelinkPanel> relink_panel_;
+    void restoreSession();
+    void applyRestore(autoremix::session::Session s);
+    void loadAsNewFile(const juce::String& path, const juce::String& why);
+    void showRelink(const autoremix::session::Session& s);
+    void locateMissing(autoremix::session::Session s);
+    void forgetSession();
+    void syncSession();
     juce::ComponentAnimator      screen_animator_;
 
     void loadFile();

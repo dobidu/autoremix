@@ -186,6 +186,24 @@ set the target BPM and key, and open **Advanced ▾** for five feel knobs:
 
 ![Mashup done, mashup playing](docs/screenshots/09_mashup_done.png)
 
+### 7. Sessions
+
+The project, or a closed and reopened plugin window, comes back where you left it. Along with the
+parameters, the plugin state saves the loaded file(s), the analysis, the stems and the last render.
+On reopen it goes to the furthest step still on disk: the finished render, the stem mixer, or the
+loaded file.
+
+- **Stem cache.** Stems are kept by the source file's content (SHA-256) and separator, in
+  `~/.config/autoremix/cache/` (macOS `~/Library/autoremix/cache/`, Windows
+  `%APPDATA%\autoremix\cache\`). Loading the same song again, even from another path or project,
+  skips separation. The least recently used stems are removed above 2 GB.
+- **Moved files.** If the source file is gone, a panel offers **Locate...** (pick the file; the
+  same content restores the session, other content is loaded as a new file) or **Forget**.
+  A source file whose content changed is loaded as a new file.
+- **Temp files.** Renders and in-progress stems live under the system temp folder in `autoremix/`.
+  When the plugin starts, folders older than 7 days that no open session uses are deleted. Use
+  **Save** to keep a render.
+
 ---
 
 ## Remix styles
@@ -478,7 +496,7 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
 - **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, but the UI does not show them yet.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
-- **Session state.** The project saves the parameters and the selected style, but not the loaded files or stems yet: reopening a project starts from the file drop screen.
+- **Session state.** Cue points and the structure analysis are not saved. After a restore they stay empty until the file is loaded again.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 
 ---

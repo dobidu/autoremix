@@ -76,6 +76,13 @@ public:
         ctx_.file_path    = f.getFullPathName();
         ctx_.detected_bpm = 0.0f;                 // unknown until the analysis lands
         ctx_.detected_key = {};
+        // A new file: earlier stems and output belong to the previous one.
+        ctx_.stamp            = {};
+        ctx_.stems            = {};
+        ctx_.output_path      = {};
+        ctx_.render_is_mashup = false;
+        ctx_.render_restored  = false;
+        if (ctx_.session_changed) ctx_.session_changed();
         thumbnail_.setSource(new juce::FileInputSource(f));
         // Separation needs the file's tempo and key (remix target BPM, mashup
         // alignment): wait for the analysis before allowing it.
@@ -326,6 +333,10 @@ private:
             AnalysisOutcome out;
             out.info = analyze(path);
             if (autoremix::jobs::is_cancelled(cancel)) return out;
+            // Content hash for the session and the stem cache (34.5-09).
+            out.stamp = autoremix::session::stamp_file(juce::File(path),
+                                                       [&cancel] { return autoremix::jobs::is_cancelled(cancel); });
+            if (autoremix::jobs::is_cancelled(cancel)) return out;
 
             // Full structure analysis for cue point auto-detection.
             namespace an = autoremix::dsp::analysis;
@@ -363,6 +374,8 @@ private:
             // A failed or inconclusive analysis still lets the user go on.
             prepare_btn_.setEnabled(true);
             ctx_.song_structure = std::move(out.structure);
+            ctx_.stamp          = out.stamp;
+            if (ctx_.session_changed) ctx_.session_changed();
             loadAndMergeCues();
             updateAnalysisLabel();
             repaint();
@@ -373,6 +386,7 @@ private:
     struct AnalysisOutcome {
         autoremix::FileAnalysis                 info;
         autoremix::dsp::analysis::SongStructure structure;
+        autoremix::session::FileStamp           stamp;
     };
 
     AnalyzeFn     analyze_fn_;

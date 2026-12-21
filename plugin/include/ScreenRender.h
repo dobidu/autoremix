@@ -131,9 +131,13 @@ public:
 
         in_thumb_.setSource(new juce::FileInputSource(juce::File(ctx_.file_path)));
 
-        if (ctx_.render_is_mashup && ctx_.output_path.isNotEmpty()) {
-            // Mashup already rendered by ScreenMashup — just show it.
-            if (ctx_.file_path_b.isNotEmpty())
+        const bool show_existing = ctx_.output_path.isNotEmpty()
+                                && (ctx_.render_is_mashup || ctx_.render_restored);
+        ctx_.render_restored = false;
+        if (show_existing) {
+            // Mashup already rendered by ScreenMashup, or a restored session's
+            // output (34.5-09): just show it.
+            if (ctx_.render_is_mashup && ctx_.file_path_b.isNotEmpty())
                 b_thumb_.setSource(new juce::FileInputSource(juce::File(ctx_.file_path_b)));
             else
                 b_thumb_.setSource(nullptr);
@@ -442,6 +446,8 @@ private:
             stopTimer();
             if (result.success) {
                 ctx_.output_path = juce::String(outputPath.string());
+                ctx_.render_is_mashup = false;
+                if (ctx_.session_changed) ctx_.session_changed();
                 out_thumb_.setSource(new juce::FileInputSource(juce::File(ctx_.output_path)));
                 state_ = State::Done;
                 preview_mode_ = PreviewMode::None;
@@ -568,9 +574,11 @@ private:
     {
         if (ctx_.stop_preview) ctx_.stop_preview();
         ctx_.file_path   = {};
+        ctx_.stamp       = {};
         ctx_.stems       = {};
         ctx_.output_path = {};
-        ctx_.navigate(ScreenId::Empty);
+        ctx_.render_is_mashup = false;
+        ctx_.navigate(ScreenId::Empty);   // navigation updates the session
     }
 
     State       state_        = State::Rendering;

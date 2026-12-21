@@ -23,6 +23,8 @@
 #include "dsp/ModelDownloader.h"
 #include "jobs/JobRunner.h"
 #include "jobs/NativeJobs.h"
+#include "session/SessionState.h"
+#include "session/StemCache.h"
 #include <filesystem>
 #include <algorithm>
 #include <unordered_map>
@@ -100,6 +102,7 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
     };
     ctx_.tempo_detected = [this](float, float bpm) { onTempoDetected(bpm); };
     ctx_.navigate = [this](ScreenId id) { navigateTo(id); };
+    ctx_.session_changed = [this] { syncSession(); };
     // Callable from any thread; the post only runs while this editor is alive (R-01).
     ctx_.set_status = [this, alive = autoremix::jobs::Receiver(alive_)](const juce::String& msg) {
         autoremix::jobs::post_guarded(alive, [this, msg] {
@@ -168,11 +171,12 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
         else if (!presets_.empty()) selectPreset(0, false);
     }
 
-    navigateTo(ScreenId::Empty, false);
+    restoreSession();
 }
 
 AutoRemixAudioProcessorEditor::~AutoRemixAudioProcessorEditor()
 {
+    syncSession();   // the window may close with changes not yet copied
     // The host may close the window mid-job: stop what this editor started.
     // Completions are already guarded by alive_, which dies with the editor.
     // Screens cancel their own jobs in their destructors.
@@ -264,18 +268,25 @@ void AutoRemixAudioProcessorEditor::startMashupFlow()
             ctx_.file_path_b = b_path_str;
             if (ctx_.set_status) ctx_.set_status("Track B: analyzing...");
 
+            struct Outcome { autoremix::FileAnalysis fa; autoremix::session::FileStamp stamp; };
             auto work = [fmt = &audioProcessor.getFormatManager(), b_path_str]
-                        (const autoremix::jobs::CancelToken&) {
-                return autoremix::jobs::analyze_file(*fmt, b_path_str);
+                        (const autoremix::jobs::CancelToken& token) {
+                Outcome o;
+                o.fa = autoremix::jobs::analyze_file(*fmt, b_path_str);
+                o.stamp = autoremix::session::stamp_file(juce::File(b_path_str),
+                                                         [&token] { return autoremix::jobs::is_cancelled(token); });
+                return o;
             };
-            auto done = [this](autoremix::FileAnalysis fa, bool cancelled) {   // guarded by alive_
+            auto done = [this](Outcome o, bool cancelled) {   // guarded by alive_
                 if (cancelled) return;
-                if (fa.bpm > 0.0f) ctx_.detected_bpm_b = fa.bpm;
-                ctx_.detected_key_b = juce::String(fa.key);
+                if (o.fa.bpm > 0.0f) ctx_.detected_bpm_b = o.fa.bpm;
+                ctx_.detected_key_b = juce::String(o.fa.key);
+                ctx_.stamp_b = o.stamp;
+                ctx_.stems_b = {};
                 ctx_.mashup_mode_separating = true;
                 if (ctx_.navigate) ctx_.navigate(ScreenId::Separating);
             };
-            trackJob(ctx_.jobs->submit<autoremix::FileAnalysis>(alive_, std::move(work), std::move(done)));
+            trackJob(ctx_.jobs->submit<Outcome>(alive_, std::move(work), std::move(done)));
         });
 }
 
@@ -440,7 +451,274 @@ void AutoRemixAudioProcessorEditor::navigateTo(ScreenId id, bool animate)
         removeChildComponent(screen_.get());
         screen_.reset();
     }
+    current_screen_ = id;
+    syncSession();
     installScreen(id, animate);
+}
+
+//==============================================================================
+// Session (plan 34.5-09)
+
+namespace {
+
+autoremix::session::TrackSession track_from(const juce::String& path, const autoremix::session::FileStamp& stamp,
+                                            float bpm, const juce::String& key, const autoremix::StemPaths& stems)
+{
+    autoremix::session::TrackSession t;
+    if (path.isEmpty()) return t;
+    t.path  = path.toStdString();
+    t.stamp = stamp;
+    t.bpm   = bpm;
+    t.key   = key.toStdString();
+    if (stems.valid) {
+        t.separator_id = stems.separator_id;
+        t.stems_dir    = stems.vocals.parent_path().string();
+    }
+    return t;
+}
+
+autoremix::StemPaths stems_for(const autoremix::session::TrackSession& t)
+{
+    namespace S = autoremix::session;
+    if (!t.stems_dir.empty()) {
+        auto p = S::stems_in(juce::File(t.stems_dir));
+        if (p.valid) {
+            p.source_hash  = t.stamp.sha256;
+            p.separator_id = t.separator_id;
+            return p;
+        }
+    }
+    if (auto hit = S::StemCache().lookup(t.stamp.sha256, t.separator_id)) return *hit;
+    return {};
+}
+
+} // namespace
+
+void AutoRemixAudioProcessorEditor::syncSession()
+{
+    if (!session_ready_) return;
+    namespace S = autoremix::session;
+    S::Session s;
+    s.a = track_from(ctx_.file_path, ctx_.stamp, ctx_.detected_bpm, ctx_.detected_key, ctx_.stems);
+    if (ctx_.file_path_b.isNotEmpty() && ctx_.stems_b.valid)
+        s.b = track_from(ctx_.file_path_b, ctx_.stamp_b, ctx_.detected_bpm_b, ctx_.detected_key_b, ctx_.stems_b);
+    s.output_path      = ctx_.output_path.toStdString();
+    s.output_is_mashup = ctx_.render_is_mashup && !s.output_path.empty();
+    if (s.a.empty()) s = {};
+    audioProcessor.setSession(std::move(s));
+}
+
+void AutoRemixAudioProcessorEditor::restoreSession()
+{
+    namespace S = autoremix::session;
+    auto s = audioProcessor.getSession();
+    if (s.a.empty()) {
+        session_ready_ = true;
+        navigateTo(ScreenId::Empty, false);
+        return;
+    }
+    const juce::File src(s.a.path);
+    if (!src.existsAsFile()) { showRelink(s); return; }
+
+    // Same size and time as when it was hashed: the same content.
+    const auto quick = S::quick_stamp(src);
+    if (s.a.stamp.known() && quick.size == s.a.stamp.size && quick.mtime_ms == s.a.stamp.mtime_ms) {
+        applyRestore(s);
+        return;
+    }
+    // Otherwise hash it again, off the message thread.
+    navigateTo(ScreenId::Empty, false);
+    status_lbl.setText("Checking " + src.getFileName() + "...", juce::dontSendNotification);
+    auto work = [path = s.a.path](const autoremix::jobs::CancelToken& token) {
+        return S::stamp_file(juce::File(path), [&token] { return autoremix::jobs::is_cancelled(token); });
+    };
+    auto done = [this, s](S::FileStamp now, bool cancelled) mutable {
+        if (cancelled) return;
+        if (now.known() && now.sha256 == s.a.stamp.sha256) {
+            s.a.stamp = now;
+            applyRestore(std::move(s));
+        } else {
+            loadAsNewFile(juce::String(s.a.path), "Source file changed: analysing it again");
+        }
+    };
+    trackJob(ctx_.jobs->submit<S::FileStamp>(alive_, std::move(work), std::move(done)));
+}
+
+void AutoRemixAudioProcessorEditor::applyRestore(autoremix::session::Session s)
+{
+    namespace S = autoremix::session;
+    relink_pending_ = false;
+    relink_panel_.reset();
+
+    ctx_.file_path    = juce::String(s.a.path);
+    ctx_.stamp        = s.a.stamp;
+    ctx_.detected_bpm = s.a.bpm;
+    ctx_.detected_key = juce::String(s.a.key);
+    ctx_.stems        = stems_for(s.a);
+    for (int i = 0; i < (int) separators_.size(); ++i)
+        if (separators_[(size_t) i].id == s.a.separator_id) {
+            ctx_.selected_separator_idx = i;
+            separator_combo_.setSelectedItemIndex(i, juce::dontSendNotification);
+        }
+
+    const bool has_b = !s.b.empty() && juce::File(s.b.path).existsAsFile();
+    ctx_.file_path_b    = has_b ? juce::String(s.b.path) : juce::String();
+    ctx_.stamp_b        = has_b ? s.b.stamp : S::FileStamp {};
+    ctx_.detected_bpm_b = has_b ? s.b.bpm : 120.0f;
+    ctx_.detected_key_b = has_b ? juce::String(s.b.key) : juce::String();
+    ctx_.stems_b        = has_b ? stems_for(s.b) : autoremix::StemPaths {};
+
+    S::RestoreFacts f;
+    f.has_file      = true;
+    f.file_exists   = true;
+    f.file_same     = true;
+    f.stems_valid   = ctx_.stems.valid;
+    f.output_exists = !s.output_path.empty() && juce::File(s.output_path).existsAsFile();
+    f.output_mashup = s.output_is_mashup;
+    f.b_stems_valid = ctx_.stems_b.valid;
+
+    ctx_.output_path      = {};
+    ctx_.render_is_mashup = false;
+    session_ready_ = true;
+    switch (S::restore_target(f)) {
+        case S::RestoreTarget::RemixDone:
+            ctx_.output_path     = juce::String(s.output_path);
+            ctx_.render_restored = true;
+            navigateTo(ScreenId::Render, false);
+            break;
+        case S::RestoreTarget::MashupDone:
+            ctx_.output_path        = juce::String(s.output_path);
+            ctx_.mashup_output_path = ctx_.output_path;
+            ctx_.render_is_mashup   = true;
+            navigateTo(ScreenId::Render, false);
+            break;
+        case S::RestoreTarget::StemsReady:
+            navigateTo(ScreenId::StemsReady, false);
+            break;
+        default:                                   // FileLoaded
+            navigateTo(ScreenId::Empty, false);
+            break;
+    }
+    status_lbl.setText("Session restored: " + juce::File(ctx_.file_path).getFileName(),
+                       juce::dontSendNotification);
+}
+
+void AutoRemixAudioProcessorEditor::loadAsNewFile(const juce::String& path, const juce::String& why)
+{
+    relink_pending_ = false;
+    relink_panel_.reset();
+    session_ready_  = true;
+    ctx_.file_path_b = {};
+    ctx_.stems_b     = {};
+    ctx_.stamp_b     = {};
+    navigateTo(ScreenId::Empty, false);
+    if (auto* se = dynamic_cast<ScreenEmpty*>(screen_.get()))
+        se->fileWasSelected(juce::File(path));     // clears stems/output, analyses, updates the session
+    status_lbl.setText(why, juce::dontSendNotification);
+}
+
+// Shown over the empty screen when the session's source file is missing.
+struct AutoRemixAudioProcessorEditor::RelinkPanel : juce::Component {
+    juce::Label      text;
+    juce::TextButton locate { "Locate..." }, forget { "Forget" };
+
+    explicit RelinkPanel(const juce::String& missing)
+    {
+        text.setText("The session's source file is missing:\n" + missing
+                         + "\nLocate it to restore the session, or forget the session.",
+                     juce::dontSendNotification);
+        text.setFont(AR::font(AR::FontRole::status));
+        text.setColour(juce::Label::textColourId, juce::Colour(AR::FG));
+        text.setJustificationType(juce::Justification::centred);
+        locate.setComponentID("primary");
+        forget.setComponentID("ghost");
+        addAndMakeVisible(text);
+        addAndMakeVisible(locate);
+        addAndMakeVisible(forget);
+    }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(AR::ELEVATED));
+        g.setColour(juce::Colour(AR::ACCENT));
+        g.drawRect(getLocalBounds(), 1);
+    }
+    void resized() override
+    {
+        auto b = getLocalBounds().reduced(16);
+        auto buttons = b.removeFromBottom(32);
+        forget.setBounds(buttons.removeFromRight(120));
+        buttons.removeFromRight(8);
+        locate.setBounds(buttons.removeFromRight(140));
+        text.setBounds(b);
+    }
+};
+
+void AutoRemixAudioProcessorEditor::showRelink(const autoremix::session::Session& s)
+{
+    relink_pending_ = true;
+    session_ready_  = false;                       // keep the saved session until the user decides
+    navigateTo(ScreenId::Empty, false);
+    relink_panel_ = std::make_unique<RelinkPanel>(juce::String(s.a.path));
+    relink_panel_->locate.onClick = [this, s] { locateMissing(s); };
+    relink_panel_->forget.onClick = [this] { forgetSession(); };
+    addAndMakeVisible(*relink_panel_);
+    relink_panel_->setBounds(getLocalBounds().withSizeKeepingCentre(560, 150));
+    status_lbl.setText("Source file missing", juce::dontSendNotification);
+}
+
+void AutoRemixAudioProcessorEditor::locateMissing(autoremix::session::Session s)
+{
+#if defined(_WIN32) || defined(__APPLE__)
+    constexpr bool useNativeDialog = true;
+#else
+    constexpr bool useNativeDialog = false;
+#endif
+    const juce::File missing(s.a.path);
+    auto start = missing.getParentDirectory();
+    if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    chooser_ = std::make_unique<juce::FileChooser>("Locate " + missing.getFileName(), start,
+                                                   "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg;*.m4a",
+                                                   useNativeDialog);
+    chooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, s](const juce::FileChooser& fc) {
+            const auto results = fc.getResults();
+            if (results.isEmpty() || !results[0].existsAsFile()) return;   // panel stays
+            const auto picked = results[0];
+            status_lbl.setText("Checking " + picked.getFileName() + "...", juce::dontSendNotification);
+            namespace S = autoremix::session;
+            auto work = [picked](const autoremix::jobs::CancelToken& token) {
+                return S::stamp_file(picked, [&token] { return autoremix::jobs::is_cancelled(token); });
+            };
+            auto done = [this, s, picked](S::FileStamp now, bool cancelled) mutable {
+                if (cancelled) return;
+                if (now.known() && now.sha256 == s.a.stamp.sha256) {
+                    s.a.path  = picked.getFullPathName().toStdString();
+                    s.a.stamp = now;
+                    applyRestore(std::move(s));
+                } else {
+                    loadAsNewFile(picked.getFullPathName(), "A different file: analysing it");
+                }
+            };
+            trackJob(ctx_.jobs->submit<S::FileStamp>(alive_, std::move(work), std::move(done)));
+        });
+}
+
+void AutoRemixAudioProcessorEditor::forgetSession()
+{
+    relink_pending_ = false;
+    relink_panel_.reset();
+    session_ready_  = true;
+    ctx_.file_path = {};
+    ctx_.stamp     = {};
+    ctx_.stems     = {};
+    ctx_.output_path = {};
+    ctx_.file_path_b = {};
+    ctx_.stems_b     = {};
+    ctx_.stamp_b     = {};
+    audioProcessor.setSession({});
+    navigateTo(ScreenId::Empty, false);
+    status_lbl.setText("Ready", juce::dontSendNotification);
 }
 
 void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)

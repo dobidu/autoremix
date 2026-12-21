@@ -24,8 +24,8 @@ jobs:
         include:
           - { variant: linux,       os: ubuntu-22.04,   gpu: OFF }
           - { variant: linux-gpu,   os: ubuntu-22.04,   gpu: ON  }
-          - { variant: macos,       os: macos-14,       gpu: OFF }
-          - { variant: macos-gpu,   os: macos-14,       gpu: ON  }
+          - { variant: macos,       os: macos-15,       gpu: OFF }
+          - { variant: macos-gpu,   os: macos-15,       gpu: ON  }
           - { variant: windows,     os: windows-latest, gpu: OFF }
           - { variant: windows-gpu, os: windows-latest, gpu: ON  }
     runs-on: ${{ matrix.os }}

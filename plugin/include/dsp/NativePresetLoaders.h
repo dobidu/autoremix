@@ -82,6 +82,13 @@ struct OpParamRow {
     double             hi;
 };
 
+// A named struct rather than std::pair: MSVC rejects a pointer-to-member type
+// as a std::pair template argument in a constexpr return type.
+struct OpParamStringRow {
+    const char*                  key;
+    std::string ops::OpParams::* member;
+};
+
 struct OpParamKeys {
     static constexpr std::array<OpParamRow<double>, 29> doubles() {
         using P = ops::OpParams;
@@ -128,7 +135,7 @@ struct OpParamKeys {
             { "sweep_bars",    &P::sweep_bars,      1.0, 64.0  },
         }};
     }
-    static constexpr std::array<std::pair<const char*, std::string ops::OpParams::*>, 2>
+    static constexpr std::array<OpParamStringRow, 2>
     strings() {
         using P = ops::OpParams;
         return {{

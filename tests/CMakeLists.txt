@@ -70,12 +70,20 @@ if(AUTOREMIX_SANITIZER STREQUAL "thread" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "${AUTOREMIX_SETARCH};${CMAKE_SYSTEM_PROCESSOR};-R")
 endif()
 
+# Per-test limit. TSan runs 5-15x slower, and CI runners vary: the render
+# matrix took 151 s locally but over 300 s on CI under TSan (34.5-09).
+if(AUTOREMIX_SANITIZER STREQUAL "thread")
+  set(AUTOREMIX_TEST_TIMEOUT 900)
+else()
+  set(AUTOREMIX_TEST_TIMEOUT 300)
+endif()
+
 include(Catch)
 # PRE_TEST: discover at ctest time, not as a POST_BUILD step — avoids running
 # sanitizer-instrumented binaries during the build and is faster on /mnt/e.
 catch_discover_tests(autoremix_tests
   DISCOVERY_MODE PRE_TEST
-  PROPERTIES TIMEOUT 300
+  PROPERTIES TIMEOUT ${AUTOREMIX_TEST_TIMEOUT}
 )
 
 # ── Plugin-level tests ──────────────────────────────────────────────────────
@@ -123,5 +131,5 @@ if(AUTOREMIX_SANITIZER STREQUAL "thread" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 catch_discover_tests(autoremix_plugin_tests
   DISCOVERY_MODE PRE_TEST
-  PROPERTIES TIMEOUT 300
+  PROPERTIES TIMEOUT ${AUTOREMIX_TEST_TIMEOUT}
 )

@@ -690,12 +690,13 @@ void AutoRemixAudioProcessorEditor::locateMissing(autoremix::session::Session s)
             auto work = [picked](const autoremix::jobs::CancelToken& token) {
                 return S::stamp_file(picked, [&token] { return autoremix::jobs::is_cancelled(token); });
             };
-            auto done = [this, s, picked](S::FileStamp now, bool cancelled) mutable {
+            // Own copy: the enclosing lambda's `s` is const.
+            auto done = [this, session = s, picked](S::FileStamp now, bool cancelled) mutable {
                 if (cancelled) return;
-                if (now.known() && now.sha256 == s.a.stamp.sha256) {
-                    s.a.path  = picked.getFullPathName().toStdString();
-                    s.a.stamp = now;
-                    applyRestore(std::move(s));
+                if (now.known() && now.sha256 == session.a.stamp.sha256) {
+                    session.a.path  = picked.getFullPathName().toStdString();
+                    session.a.stamp = now;
+                    applyRestore(std::move(session));
                 } else {
                     loadAsNewFile(picked.getFullPathName(), "A different file: analysing it");
                 }

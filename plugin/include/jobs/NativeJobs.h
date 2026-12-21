@@ -24,6 +24,7 @@
 #include "dsp/NativeResample.h"
 #include "dsp/NativePresetTypes.h"
 #include "dsp/ModelDownloader.h"
+#include "session/StemCache.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -285,6 +286,43 @@ inline autoremix::StemPaths separate(juce::AudioFormatManager& fmt,
 
     if (is_cancelled(cancel)) return empty;
     return io::write_native_stems(stems, out, sr);
+}
+
+/** separate() through the stem cache (plan 34.5-09, decision D8): a file whose
+ *  content and separator were seen before reuses those stems; new stems are
+ *  copied into the cache and the job dir is removed. If the cache cannot be
+ *  written, the job-dir stems are returned. Result carries hash + separator. */
+inline autoremix::StemPaths separate_cached(juce::AudioFormatManager& fmt,
+                                            const std::filesystem::path& in,
+                                            const std::filesystem::path& out,
+                                            const std::string& sep_id,
+                                            const CancelToken& cancel,
+                                            const JobEvents& ev,
+                                            autoremix::session::StemCache cache = {},
+                                            const DemucsStep& demucs = {})
+{
+    const auto stamp = autoremix::session::stamp_file(juce::File(in.string()),
+                                                      [&cancel] { return is_cancelled(cancel); });
+    if (is_cancelled(cancel)) return {};
+    if (stamp.known()) {
+        if (auto hit = cache.lookup(stamp.sha256, sep_id)) {
+            ev.say("Stems loaded from cache");
+            return *hit;
+        }
+    }
+    auto stems = separate(fmt, in, out, sep_id, cancel, ev, demucs);
+    stems.separator_id = sep_id;
+    stems.source_hash  = stamp.sha256;
+    if (!stems.valid || !stamp.known() || is_cancelled(cancel)) return stems;
+
+    autoremix::StemPaths cached;
+    const auto r = cache.store(stamp.sha256, sep_id, stems, cached);
+    if (r.failed()) {
+        juce::Logger::writeToLog("AutoRemix: stem cache: " + r.getErrorMessage());
+        return stems;
+    }
+    juce::File(juce::String(out.string())).deleteRecursively(false);
+    return cached;
 }
 
 // ── Remix render ────────────────────────────────────────────────────────────

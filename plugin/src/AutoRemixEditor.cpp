@@ -464,7 +464,7 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
                 [fmt = &audioProcessor.getFormatManager(), ev = makeJobEvents()]
                 (const std::filesystem::path& in, const std::filesystem::path& out,
                  const std::string& sep_id, const autoremix::jobs::CancelToken& token) {
-                    return autoremix::jobs::separate(*fmt, in, out, sep_id, token, ev);
+                    return autoremix::jobs::separate_cached(*fmt, in, out, sep_id, token, ev);
                 }
             );
             newScreen.reset(s);

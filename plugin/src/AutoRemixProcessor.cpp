@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "params/ParamOverrides.h"
+#include "session/StemCache.h"
+#include "session/TempCleanup.h"
 #include "dsp/TimePitchStretcher.h"          // Phase 23-01 smoke
 #include "dsp/NativeAnalysis.h"              // Phase 23-02 smoke
 #include "dsp/NativeAlgorithmicSeparator.h"  // Phase 23-03 smoke
@@ -40,6 +42,16 @@ AutoRemixAudioProcessor::AutoRemixAudioProcessor()
     }
     gc_timer_.fn = [this] { clips_.collect(); };
     gc_timer_.startTimer(250);
+
+    // Old temp job dirs no live session uses (decision D8). Background job;
+    // the result is not needed.
+    jobs_.submit<int>(alive_,
+        [](const autoremix::jobs::CancelToken&) {
+            namespace S = autoremix::session;
+            return S::cleanup_temp(S::temp_root(), juce::RelativeTime::days(S::kTempMaxAgeDays),
+                                   S::LiveRefs::snapshot());
+        },
+        [](int, bool) {});
 }
 
 AutoRemixAudioProcessor::~AutoRemixAudioProcessor()
@@ -47,6 +59,7 @@ AutoRemixAudioProcessor::~AutoRemixAudioProcessor()
     // Stop background jobs first: they use format_manager_ (R-01..R-04).
     // Blocks until every job has returned; never proceeds while one runs.
     jobs_.shutdown();
+    autoremix::session::LiveRefs::remove(this);
     gc_timer_.stopTimer();
     engine_.release();
 }
@@ -246,8 +259,11 @@ juce::AudioProcessorEditor* AutoRemixAudioProcessor::createEditor()
 // session (files, stems, preset) and migration from older versions.
 void AutoRemixAudioProcessor::getStateInformation(juce::MemoryBlock& dest)
 {
-    auto state = params_.copyState();
-    state.setProperty("state_version", autoremix::params::kStateVersion, nullptr);
+    static_assert(autoremix::params::kStateVersion == autoremix::session::kStateVersion);
+    auto state = params_.copyState();   // thread-safe copy
+    state.setProperty("state_version", autoremix::session::kStateVersion, nullptr);
+    state.removeChild(state.getChildWithName(autoremix::session::kSessionTag), nullptr);
+    state.appendChild(autoremix::session::to_tree(getSession()), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
 }
 
@@ -255,7 +271,11 @@ void AutoRemixAudioProcessor::setStateInformation(const void* data, int size)
 {
     auto xml = getXmlFromBinary(data, size);
     if (xml == nullptr || !xml->hasTagName(params_.state.getType())) return;   // not ours: keep defaults
-    params_.replaceState(juce::ValueTree::fromXml(*xml));
+    auto state = juce::ValueTree::fromXml(*xml);
+    auto session = autoremix::session::take_session(state);   // migrates v1; warns on newer
+    state.setProperty("state_version", autoremix::session::kStateVersion, nullptr);
+    params_.replaceState(state);
+    setSession(std::move(session));
 }
 
 autoremix::session::Session AutoRemixAudioProcessor::getSession() const
@@ -266,8 +286,13 @@ autoremix::session::Session AutoRemixAudioProcessor::getSession() const
 
 void AutoRemixAudioProcessor::setSession(autoremix::session::Session s)
 {
-    std::lock_guard<std::mutex> lk(session_mutex_);
-    session_ = std::move(s);
+    auto refs = s.referenced_paths();
+    {
+        std::lock_guard<std::mutex> lk(session_mutex_);
+        session_ = std::move(s);
+    }
+    // Temp cleanup and cache eviction keep what this session points at.
+    autoremix::session::LiveRefs::set(this, std::move(refs));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

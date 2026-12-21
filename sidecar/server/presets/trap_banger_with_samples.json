@@ -2,7 +2,7 @@
   "id": "trap_banger_with_samples",
   "version": "2.0",
   "name": "Trap Banger (With Samples)",
-  "description": "Structure-aware trap remix with auto-placed samples from user library. Drop a riser and impact WAV in ~/autoremix/samples/ to hear them placed automatically.",
+  "description": "Structure-aware trap remix with auto-placed samples from user library. Drop a riser and an impact WAV in the AutoRemix samples folder (see README, Custom presets) to hear them placed automatically.",
   "author": "AutoRemix",
   "tags": ["trap", "hip-hop", "structured", "samples"],
   "engine": "structured_remix",

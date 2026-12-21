@@ -68,6 +68,19 @@ inline juce::File user_mashup_dir()
 
 namespace detail {
 
+/** Highest preset format major version this build knows (schema.json 2.x). */
+inline constexpr int kKnownPresetMajor = 2;
+
+/** A newer preset still loads; the log says what may be missing (R-42). */
+inline void warn_unknown_major(const std::string& id, const std::string& version)
+{
+    if (juce::String(version).upToFirstOccurrenceOf(".", false, false).getIntValue() > kKnownPresetMajor)
+        juce::Logger::writeToLog("AutoRemix: preset \"" + juce::String(id) + "\" has version "
+                                 + juce::String(version) + ", newer than this build knows ("
+                                 + juce::String(kKnownPresetMajor) + ".x); unknown fields are ignored");
+}
+
+
 template <typename T>
 inline T clamped(T v, T lo, T hi) { return std::min(hi, std::max(lo, v)); }
 
@@ -193,6 +206,7 @@ parse_remix_preset(const nlohmann::json& j)
     if (out.id.empty())
         throw std::runtime_error("preset is missing required \"id\"");
     out.version     = j.value("version",     std::string{"1.0"});
+    detail::warn_unknown_major(out.id, out.version);
     out.name        = j.value("name",        out.id);
     out.description = j.value("description", std::string{});
     out.author      = j.value("author",      std::string{"AutoRemix"});
@@ -332,6 +346,7 @@ parse_mashup_preset(const nlohmann::json& j)
     if (out.id.empty())
         throw std::runtime_error("preset is missing required \"id\"");
     out.version     = j.value("version",     std::string{"1.0"});
+    detail::warn_unknown_major(out.id, out.version);
     out.name        = j.value("name",        out.id);
     out.description = j.value("description", std::string{});
     out.author      = j.value("author",      std::string{"AutoRemix"});

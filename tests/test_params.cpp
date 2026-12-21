@@ -281,7 +281,9 @@ TEST_CASE("R-13: defaults reproduce each preset; each control changes the render
         std::map<std::string, autoremix::RemixParams> moves;
         auto m = base; m.tempo_factor *= 1.2f;                    moves["tempo"] = m;
         m = base; m.pitch_shift_semi += 1.0f;                     moves["pitch"] = m;
-        m = base; m.reverb_mix = std::min(1.0f, m.reverb_mix + 0.3f); moves["reverb"] = m;
+        if (P::param_applies(pr.engine, P::id::reverb_mix)) {
+            m = base; m.reverb_mix = std::min(1.0f, m.reverb_mix + 0.3f); moves["reverb"] = m;
+        }
         m = base; m.chop_mode = (int) P::ChopMode::Beat; m.chop_beats = 1.0f; moves["chop_mode"] = m;
         m = base; m.vocals_gain = 0.3f;                           moves["gain"] = m;
         m = base; m.muted[1] = true;                              moves["mute"] = m;
@@ -309,6 +311,7 @@ TEST_CASE("R-13: parameters an engine cannot use are reported as inert", "[param
     CHECK(P::param_applies("effect_chain",  P::id::bass_boost_db));
     CHECK_FALSE(P::param_applies("effect_chain", P::id::drums_tempo));
     CHECK(P::param_applies("chopped_screwed", P::id::chop_beats));
+    CHECK_FALSE(P::param_applies("drum_and_bass", P::id::reverb_mix));    // found by the render matrix
 }
 
 // ── AC-6: Save as Preset ────────────────────────────────────────────────────
@@ -380,3 +383,4 @@ TEST_CASE("R-13: a voice level scales live playback and mute keeps position", "[
     CHECK(e.voice(0).position() > before + 4000.0);             // muted stems stay in sync
     CHECK(e.voice(0).wants_play());
 }
+

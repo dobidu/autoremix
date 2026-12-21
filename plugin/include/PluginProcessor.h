@@ -76,6 +76,8 @@ private:
     juce::UndoManager                  undo_;
     juce::AudioProcessorValueTreeState params_ { *this, &undo_, "AutoRemix",
                                                  autoremix::params::make_layout() };
+    // Cached for the audio thread (atomic reads, no lookups per block).
+    std::array<std::atomic<float>*, 4> stem_gain_ {}, stem_mute_ {}, stem_solo_ {};
 
     // ── Preview / stem playback (plan 34.5-03) ────────────────────────────────
     // Lock-free engine for the audio thread; clips decoded on the job runner;

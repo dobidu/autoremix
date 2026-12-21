@@ -13,6 +13,7 @@
 
 #include "jobs/JobRunner.h"
 #include "PluginTypes.h"
+#include "params/ParamOverrides.h"
 #include "dsp/NativeAnalysis.h"
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
@@ -308,35 +309,12 @@ render_remix(juce::AudioFormatManager& fmt,
     for (auto& p : presets)
         if (p.id == params.engine_id) { preset = &p; break; }
 
-    namespace eng = autoremix::dsp::engines;
-    eng::RemixParams ep;
-    ep.tempo_factor       = params.tempo_factor;
-    ep.pitch_shift_semi   = params.pitch_shift_semi;
-    ep.reverb_mix         = params.reverb_mix;
-    ep.chop_interval_ms   = params.chop_interval_ms;
-    ep.bass_boost_db      = params.bass_boost_db;
-    ep.drums_tempo_factor = params.drums_tempo_factor;
-
-    auto apply_gain = [](juce::AudioBuffer<float>& b, float g) { if (g != 1.0f) b.applyGain(g); };
-    apply_gain(native_stems.vocals, params.vocals_gain);
-    apply_gain(native_stems.drums,  params.drums_gain);
-    apply_gain(native_stems.bass,   params.bass_gain);
-    apply_gain(native_stems.other,  params.other_gain);
-
+    // Parameter values → engine call: overrides, chop, stem mix (34.5-08).
     juce::AudioBuffer<float> out_buf;
-    const std::string engine = preset ? preset->engine : params.engine_id;
     try {
         // fmt is processor-owned and only used for createReaderFor(), which is
         // safe to call concurrently once formats are registered.
-        if      (engine == "chopped_screwed") out_buf = eng::chopped_and_screwed(native_stems, sr, ep);
-        else if (engine == "slowed_reverb")   out_buf = eng::slowed_reverb(native_stems, sr, ep);
-        else if (engine == "drum_and_bass")   out_buf = eng::drum_and_bass(native_stems, sr, ep);
-        else if (engine == "effect_chain" && preset)
-            out_buf = eng::process_effect_chain(native_stems, preset->effects, preset->stem_mix, sr);
-        else if (engine == "structured_remix" && preset)
-            out_buf = eng::structured_remix(native_stems, sr, ep, *preset, fmt);
-        else
-            out_buf = eng::chopped_and_screwed(native_stems, sr, ep);
+        out_buf = autoremix::params::render_stems(std::move(native_stems), sr, preset, params, fmt);
     } catch (const std::exception& e) {
         result.error_message = std::string("engine exception: ") + e.what();
         return result;

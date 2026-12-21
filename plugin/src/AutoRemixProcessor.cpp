@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "params/ParamOverrides.h"
 #include "dsp/TimePitchStretcher.h"          // Phase 23-01 smoke
 #include "dsp/NativeAnalysis.h"              // Phase 23-02 smoke
 #include "dsp/NativeAlgorithmicSeparator.h"  // Phase 23-03 smoke
@@ -30,6 +31,13 @@ AutoRemixAudioProcessor::AutoRemixAudioProcessor()
     // Phase 27-01: Python sidecar lifecycle removed. Native runtime
     // needs no startup work.
     format_manager_.registerBasicFormats();
+    namespace P = autoremix::params;
+    for (size_t i = 0; i < 4; ++i) {
+        stem_gain_[i] = params_.getRawParameterValue(P::id::gain[i]);
+        stem_mute_[i] = params_.getRawParameterValue(P::id::mute[i]);
+        stem_solo_[i] = params_.getRawParameterValue(P::id::solo[i]);
+        jassert(stem_gain_[i] && stem_mute_[i] && stem_solo_[i]);
+    }
     gc_timer_.fn = [this] { clips_.collect(); };
     gc_timer_.startTimer(250);
 }
@@ -214,6 +222,14 @@ void AutoRemixAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     for (int ch = ins; ch < outs; ++ch)
         buffer.clear(ch, 0, n);
 
+    // Stem gain / mute / solo parameters set each stem voice's level (34.5-08).
+    bool any_solo = false;
+    for (int i = 0; i < 4; ++i) any_solo = any_solo || stem_solo_[(size_t) i]->load() > 0.5f;
+    for (int i = 0; i < 4; ++i)
+        engine_.voice(i).set_level(autoremix::params::effective_gain(
+            stem_gain_[(size_t) i]->load(), stem_mute_[(size_t) i]->load() > 0.5f,
+            stem_solo_[(size_t) i]->load() > 0.5f, any_solo));
+
     // Preview / stems are added on top.
     engine_.render(buffer, outs, n);
 }
@@ -226,8 +242,21 @@ juce::AudioProcessorEditor* AutoRemixAudioProcessor::createEditor()
     return new AutoRemixAudioProcessorEditor(*this);
 }
 
-void AutoRemixAudioProcessor::getStateInformation(juce::MemoryBlock&)  {}
-void AutoRemixAudioProcessor::setStateInformation(const void*, int)    {}
+// State (34.5-08): the parameter tree with a version number. 34.5-09 adds the
+// session (files, stems, preset) and migration from older versions.
+void AutoRemixAudioProcessor::getStateInformation(juce::MemoryBlock& dest)
+{
+    auto state = params_.copyState();
+    state.setProperty("state_version", autoremix::params::kStateVersion, nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
+}
+
+void AutoRemixAudioProcessor::setStateInformation(const void* data, int size)
+{
+    auto xml = getXmlFromBinary(data, size);
+    if (xml == nullptr || !xml->hasTagName(params_.state.getType())) return;   // not ours: keep defaults
+    params_.replaceState(juce::ValueTree::fromXml(*xml));
+}
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {

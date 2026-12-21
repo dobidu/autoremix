@@ -153,19 +153,21 @@ private:
         float* o1 = outs > 1 ? out.getWritePointer(1) : nullptr;
 
         bool want = v.want_play_.load();
+        const float level = std::max(0.0f, v.level_.load(std::memory_order_relaxed));
         for (int s = 0; s < n; ++s) {
             // A pending seek jumps once the voice is silent (ramp out, jump, ramp in).
             if (v.gain_ == 0.0f && v.pending_seek_ >= 0) {
                 v.pos_ = (double) std::min(v.pending_seek_, len);
                 v.pending_seek_ = -1;
             }
-            const float target = (want && v.pending_seek_ < 0) ? 1.0f : 0.0f;
+            const float target = (want && v.pending_seek_ < 0) ? level : 0.0f;
             if      (v.gain_ < target) v.gain_ = std::min(target, v.gain_ + ramp_step);
             else if (v.gain_ > target) v.gain_ = std::max(target, v.gain_ - ramp_step);
 
             if (v.gain_ == 0.0f) {
                 if (!want) break;                // stopped: hold position, output nothing
-                continue;                        // ramping out towards a seek
+                if (v.pending_seek_ >= 0) continue;   // ramping out towards a seek
+                // level 0 (muted stem): keep time with the others, output nothing
             }
             if (v.pos_ >= (double) len) {        // end of clip: stop and park at the end
                 v.gain_ = 0.0f;
@@ -173,10 +175,12 @@ private:
                 v.want_play_.store(false);
                 break;
             }
-            const float sl = sample_at(l, len, v.pos_);
-            const float sr = (r == l) ? sl : sample_at(r, len, v.pos_);
-            if (o1 != nullptr) { o0[s] += sl * v.gain_; o1[s] += sr * v.gain_; }
-            else               { o0[s] += 0.5f * (sl + sr) * v.gain_; }     // mono bus (R-37)
+            if (v.gain_ > 0.0f) {
+                const float sl = sample_at(l, len, v.pos_);
+                const float sr = (r == l) ? sl : sample_at(r, len, v.pos_);
+                if (o1 != nullptr) { o0[s] += sl * v.gain_; o1[s] += sr * v.gain_; }
+                else               { o0[s] += 0.5f * (sl + sr) * v.gain_; }     // mono bus (R-37)
+            }
             v.pos_ += ratio;
         }
         v.position_.store(v.pos_, std::memory_order_relaxed);

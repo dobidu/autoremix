@@ -12,6 +12,19 @@
       "pattern": "^[a-z][a-z0-9_]*$",
       "description": "Unique snake_case identifier. Used as engine_id in RemixRequest."
     },
+    "base": {
+      "type": "string",
+      "description": "User presets saved in the plugin: id of the preset this one was made from. Its engine, effects, stem mix and structure are used; params and chop override its values. Ranges in params follow plugin/include/params/ParamSpec.h."
+    },
+    "chop": {
+      "type": "object",
+      "description": "Chop mode chosen in the plugin.",
+      "additionalProperties": false,
+      "properties": {
+        "mode":  { "type": "string", "enum": ["Off", "Fixed", "Beat", "Onset", "Bar", "Energy", "Structural"] },
+        "beats": { "type": "number", "minimum": 0.25, "maximum": 8.0 }
+      }
+    },
     "version": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+$",
@@ -51,12 +64,12 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "tempo_factor":       { "type": "number", "minimum": 0.1,   "maximum": 4.0    },
-        "pitch_shift_semi":   { "type": "number", "minimum": -24.0, "maximum": 24.0   },
+        "tempo_factor":       { "type": "number", "minimum": 0.5,   "maximum": 2.0    },
+        "pitch_shift_semi":   { "type": "number", "minimum": -12.0, "maximum": 12.0   },
         "reverb_mix":         { "type": "number", "minimum": 0.0,   "maximum": 1.0    },
         "chop_interval_ms":   { "type": "number", "minimum": 0.0,   "maximum": 10000.0 },
-        "bass_boost_db":      { "type": "number", "minimum": -24.0, "maximum": 24.0   },
-        "drums_tempo_factor": { "type": "number", "minimum": 0.1,   "maximum": 4.0    }
+        "bass_boost_db":      { "type": "number", "minimum": -12.0, "maximum": 12.0   },
+        "drums_tempo_factor": { "type": "number", "minimum": 0.5,   "maximum": 2.0    }
       }
     },
     "stem_mix": {

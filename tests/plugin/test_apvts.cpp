@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "PluginProcessor.h"
 #include "params/ParamLayout.h"
@@ -13,6 +14,7 @@
 #include "TestHelpers.h"
 
 using namespace autoremix::test;
+using Catch::Matchers::WithinAbs;
 namespace P = autoremix::params;
 
 namespace {
@@ -53,6 +55,7 @@ juce::File write_wav(const juce::AudioBuffer<float>& buf, double sr, const juce:
 
 TEST_CASE("R-14: every table row is a host parameter with its range and default", "[params][R-14]")
 {
+    ensure_gui();                                // hosts run a message loop; the APVTS needs one
     AutoRemixAudioProcessor proc;
     auto& s = proc.getValueTreeState();
 
@@ -78,16 +81,19 @@ TEST_CASE("R-14: every table row is a host parameter with its range and default"
 
 TEST_CASE("R-14: parameter changes and preset selection are undoable", "[params][R-14]")
 {
+    ensure_gui();                                // hosts run a message loop; the APVTS needs one
     AutoRemixAudioProcessor proc;
     auto& s = proc.getValueTreeState();
     auto& undo = proc.getUndoManager();
 
     undo.beginNewTransaction("tempo");
     set_plain(s, P::id::tempo_ratio, 1.5f);
-    CHECK(plain(s, P::id::tempo_ratio) == 1.5f);
+    CHECK_THAT(plain(s, P::id::tempo_ratio), WithinAbs(1.5f, 1e-5));
+    pump(300);                                   // the APVTS copies values into its tree on a timer
     undo.beginNewTransaction();
     REQUIRE(undo.undo());
-    CHECK(plain(s, P::id::tempo_ratio) == 1.0f);
+    pump(300);
+    CHECK_THAT(plain(s, P::id::tempo_ratio), WithinAbs(1.0f, 1e-5));
 
     autoremix::RemixParams preset;
     preset.tempo_factor = 0.7f;
@@ -96,17 +102,20 @@ TEST_CASE("R-14: parameter changes and preset selection are undoable", "[params]
     preset.chop_mode = (int) P::ChopMode::Fixed;
     undo.beginNewTransaction("preset");
     P::apply_remix_values(s, preset);
+    pump(300);
     undo.beginNewTransaction();
-    CHECK(plain(s, P::id::pitch_semi) == -4.0f);
+    CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(-4.0f, 1e-5));
     REQUIRE(undo.undo());                        // one step restores every value
-    CHECK(plain(s, P::id::tempo_ratio) == 1.0f);
-    CHECK(plain(s, P::id::pitch_semi)  == 0.0f);
-    CHECK(plain(s, P::id::reverb_mix)  == 0.0f);
-    CHECK(plain(s, P::id::chop_mode)   == 0.0f);
+    pump(300);
+    CHECK_THAT(plain(s, P::id::tempo_ratio), WithinAbs(1.0f, 1e-5));
+    CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(0.0, 1e-5));
+    CHECK_THAT(plain(s, P::id::reverb_mix), WithinAbs(0.0, 1e-5));
+    CHECK_THAT(plain(s, P::id::chop_mode), WithinAbs(0.0, 1e-5));
 }
 
 TEST_CASE("R-12: state round-trips byte-for-byte and carries a version", "[params][R-12]")
 {
+    ensure_gui();
     AutoRemixAudioProcessor a;
     set_plain(a.getValueTreeState(), P::id::pitch_semi, 3.0f);
     set_plain(a.getValueTreeState(), P::id::mute[2], 1.0f);
@@ -116,8 +125,8 @@ TEST_CASE("R-12: state round-trips byte-for-byte and carries a version", "[param
 
     AutoRemixAudioProcessor b;
     b.setStateInformation(first.getData(), (int) first.getSize());
-    CHECK(plain(b.getValueTreeState(), P::id::pitch_semi) == 3.0f);
-    CHECK(plain(b.getValueTreeState(), P::id::mute[2]) == 1.0f);
+    CHECK_THAT(plain(b.getValueTreeState(), P::id::pitch_semi), WithinAbs(3.0f, 1e-5));
+    CHECK_THAT(plain(b.getValueTreeState(), P::id::mute[2]), WithinAbs(1.0f, 1e-5));
     CHECK((int) b.getValueTreeState().state.getProperty("state_version", 0) == P::kStateVersion);
 
     juce::MemoryBlock second;

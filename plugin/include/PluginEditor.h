@@ -25,6 +25,9 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 
+    bool keyPressed(const juce::KeyPress& key) override;    // Ctrl/Cmd+Z undo, +Shift+Z / +Y redo
+    void mouseDown(const juce::MouseEvent&) override;       // starts an undo step
+
 private:
     AutoRemixAudioProcessor& audioProcessor;
 
@@ -57,7 +60,12 @@ private:
 
     void loadFile();
     void startMashupFlow();
-    void loadEngineDefaults(int idx);
+    void reloadRemixPresets();
+    int  presetIndex(const std::string& id) const;
+    void selectPreset(int idx, bool undoable);
+    void onTempoDetected(float bpm);
+    juce::String saveUserPreset(const juce::String& name);   // empty = saved
+    float chop_derived_bpm_ = 0.0f;   // tempo the current chop length was derived at
     void drawAndConfigComponents();
     void navigateTo(ScreenId id, bool animate = true);
     void installScreen(ScreenId id, bool animate);

@@ -6,6 +6,7 @@
 #include "ScreenBase.h"
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
+#include "params/ParamOverrides.h"
 
 class ScreenStemsReady : public ScreenBase,
                          public juce::ChangeListener,
@@ -175,9 +176,11 @@ private:
         juce::TextButton      mute_btn;
         juce::TextButton      solo_btn;
         juce::Slider          gain_slider;
-        float*                ctx_gain   = nullptr;
-        bool*                 ctx_muted  = nullptr;
-        bool*                 ctx_solo   = nullptr;
+        // Bound to the stem's gain / mute / solo parameters (34.5-08).
+        // Declared after the controls: destroyed first.
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> gain_att;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> mute_att;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> solo_att;
 
         JUCE_DECLARE_NON_COPYABLE(StemRowWidgets)
         StemRowWidgets() = default;
@@ -188,15 +191,11 @@ private:
     void initRows()
     {
         auto setup = [&](int i, const char* name, uint32_t color,
-                         juce::AudioThumbnail& thumb,
-                         float& gain, bool& muted, bool& solo) {
+                         juce::AudioThumbnail& thumb) {
             auto& r    = rows_[(size_t)i];
             r.name     = name;
             r.color    = color;
             r.thumb    = &thumb;
-            r.ctx_gain  = &gain;
-            r.ctx_muted = &muted;
-            r.ctx_solo  = &solo;
 
             addAndMakeVisible(r.play_btn);
             r.play_btn.setButtonText(juce::String::fromUTF8("\xE2\x96\xB6")); // ▶
@@ -210,31 +209,42 @@ private:
             r.mute_btn.setClickingTogglesState(true);
             r.mute_btn.setColour(juce::TextButton::buttonColourId,   juce::Colour(AR::ELEVATED));
             r.mute_btn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(AR::ERR));
-            r.mute_btn.onClick = [this, i] { handleMute(i); };
-            r.mute_btn.setTooltip("Mute this stem in the remix output");
+            r.mute_btn.onClick = [this] { repaint(); };
+            r.mute_btn.setTooltip("Mute this stem in playback and in the remix");
 
             addAndMakeVisible(r.solo_btn);
             r.solo_btn.setButtonText("S");
             r.solo_btn.setClickingTogglesState(true);
             r.solo_btn.setColour(juce::TextButton::buttonColourId,   juce::Colour(AR::ELEVATED));
             r.solo_btn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(AR::WARNING));
-            r.solo_btn.onClick = [this, i] { handleSolo(i); };
-            r.solo_btn.setTooltip("Solo: silence all other stems");
+            r.solo_btn.onClick = [this] { repaint(); };
+            r.solo_btn.setTooltip("Solo: only soloed stems sound (solo wins over mute)");
 
             addAndMakeVisible(r.gain_slider);
             r.gain_slider.setSliderStyle(juce::Slider::LinearHorizontal);
             r.gain_slider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
-            r.gain_slider.setRange(0.0, 2.0, 0.01);
-            r.gain_slider.setValue(gain, juce::dontSendNotification);
-            r.gain_slider.onValueChange = [this, i] {
-                *rows_[(size_t)i].ctx_gain = (float)rows_[(size_t)i].gain_slider.getValue();
-            };
+            r.gain_slider.setTooltip("Stem level in playback and in the remix");
+            if (ctx_.params != nullptr) {
+                namespace P = autoremix::params;
+                using APVTS = juce::AudioProcessorValueTreeState;
+                r.gain_att = std::make_unique<APVTS::SliderAttachment>(*ctx_.params, P::id::gain[(size_t) i], r.gain_slider);
+                r.mute_att = std::make_unique<APVTS::ButtonAttachment>(*ctx_.params, P::id::mute[(size_t) i], r.mute_btn);
+                r.solo_att = std::make_unique<APVTS::ButtonAttachment>(*ctx_.params, P::id::solo[(size_t) i], r.solo_btn);
+            }
         };
 
-        setup(0, "Vocals", AR::STEM_VOCALS, vocals_thumb_, ctx_.vocals_gain, ctx_.vocals_muted, ctx_.vocals_solo);
-        setup(1, "Drums",  AR::STEM_DRUMS,  drums_thumb_,  ctx_.drums_gain,  ctx_.drums_muted,  ctx_.drums_solo);
-        setup(2, "Bass",   AR::STEM_BASS,   bass_thumb_,   ctx_.bass_gain,   ctx_.bass_muted,   ctx_.bass_solo);
-        setup(3, "Other",  AR::STEM_OTHER,  other_thumb_,  ctx_.other_gain,  ctx_.other_muted,  ctx_.other_solo);
+        setup(0, "Vocals", AR::STEM_VOCALS, vocals_thumb_);
+        setup(1, "Drums",  AR::STEM_DRUMS,  drums_thumb_);
+        setup(2, "Bass",   AR::STEM_BASS,   bass_thumb_);
+        setup(3, "Other",  AR::STEM_OTHER,  other_thumb_);
+    }
+
+    /** True when the stem is silent in the mix (muted, or another stem soloed). */
+    bool isSilent(int i) const
+    {
+        if (ctx_.params == nullptr) return false;
+        const auto p = autoremix::params::snapshot_remix(*ctx_.params);
+        return autoremix::params::effective_gains(p)[(size_t) i] == 0.0f;
     }
 
     void paintRowBackground(juce::Graphics& g, juce::Rectangle<int> row, int i)
@@ -263,7 +273,7 @@ private:
         g.setColour(juce::Colour(AR::BG_DEEP));
         g.fillRect(centerCol);
         if (r.thumb && r.thumb->getTotalLength() > 0.0) {
-            float alpha = (*r.ctx_muted) ? 0.25f : 0.75f;
+            float alpha = isSilent(i) ? 0.25f : 0.75f;
             g.setColour(juce::Colour(r.color).withAlpha(alpha));
             r.thumb->drawChannels(g, centerCol, 0.0, r.thumb->getTotalLength(), 0.8f);
         }
@@ -330,39 +340,6 @@ private:
         } else {
             ctx_.play_stem(idx, juce::File(path));
         }
-    }
-
-    void handleMute(int idx)
-    {
-        *rows_[(size_t)idx].ctx_muted = rows_[(size_t)idx].mute_btn.getToggleState();
-        repaint();
-    }
-
-    void handleSolo(int idx)
-    {
-        bool nowSolo = rows_[(size_t)idx].solo_btn.getToggleState();
-        *rows_[(size_t)idx].ctx_solo = nowSolo;
-
-        if (nowSolo) {
-            for (int i = 0; i < 4; ++i) {
-                if (i != idx) {
-                    *rows_[(size_t)i].ctx_muted = true;
-                    rows_[(size_t)i].mute_btn.setToggleState(true, juce::dontSendNotification);
-                    *rows_[(size_t)i].ctx_solo  = false;
-                    rows_[(size_t)i].solo_btn.setToggleState(false, juce::dontSendNotification);
-                }
-            }
-            *rows_[(size_t)idx].ctx_muted = false;
-            rows_[(size_t)idx].mute_btn.setToggleState(false, juce::dontSendNotification);
-        } else {
-            for (int i = 0; i < 4; ++i) {
-                *rows_[(size_t)i].ctx_solo  = false;
-                *rows_[(size_t)i].ctx_muted = false;
-                rows_[(size_t)i].solo_btn.setToggleState(false, juce::dontSendNotification);
-                rows_[(size_t)i].mute_btn.setToggleState(false, juce::dontSendNotification);
-            }
-        }
-        repaint();
     }
 
     juce::AudioFormatManager  format_manager_;

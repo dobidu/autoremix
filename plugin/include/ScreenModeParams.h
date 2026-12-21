@@ -1,101 +1,63 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
+#include <memory>
 #include "ScreenBase.h"
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
+#include "params/ParamLayout.h"
+#include "params/ParamOverrides.h"
 
+// Remix controls (plan 34.5-08). Every control is bound to a host parameter;
+// tempo is a ratio of the detected source tempo, shown as a target BPM.
+// Controls the selected preset's engine does not use are disabled.
 class ScreenModeParams : public ScreenBase {
 public:
-    using SavePresetFn = std::function<void(
-        const juce::String& name,
-        const autoremix::RemixParams& params,
-        std::function<void(bool)> on_complete)>;
+    using APVTS = juce::AudioProcessorValueTreeState;
 
-    ScreenModeParams(ScreenContext& ctx, SavePresetFn save_fn)
-        : ScreenBase(ctx), save_fn_(std::move(save_fn))
+    explicit ScreenModeParams(ScreenContext& ctx)
+        : ScreenBase(ctx)
     {
-        addAndMakeVisible(preset_lbl_);
-        preset_lbl_.setText("PRESET", juce::dontSendNotification);
-        preset_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        preset_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        namespace P = autoremix::params;
 
+        initSection(preset_lbl_, "PRESET");
         addAndMakeVisible(preset_combo_);
         preset_combo_.onChange = [this] { onPresetChanged(); };
 
         addAndMakeVisible(save_preset_btn_);
         save_preset_btn_.setButtonText("Save as Preset");
         save_preset_btn_.setComponentID("ghost");
+        save_preset_btn_.setTooltip("Save these values as a new preset based on the selected one");
         save_preset_btn_.onClick = [this] { onClickSavePreset(); };
 
         addAndMakeVisible(source_bpm_lbl_);
         source_bpm_lbl_.setFont(AR::font(AR::FontRole::mono_value));
         source_bpm_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
 
-        addAndMakeVisible(bpm_section_lbl_);
-        bpm_section_lbl_.setText("TARGET BPM", juce::dontSendNotification);
-        bpm_section_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        bpm_section_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        initSection(bpm_section_lbl_, "TARGET BPM");
+        initSlider(bpm_slider_, P::id::tempo_ratio, 90);
+        initSection(pitch_section_lbl_, "PITCH (SEMITONES)");
+        initSlider(pitch_slider_, P::id::pitch_semi, 80, " semi");
+        initSection(reverb_section_lbl_, "REVERB MIX");
+        initSlider(reverb_slider_, P::id::reverb_mix, 60);
 
-        addAndMakeVisible(bpm_slider_);
-        bpm_slider_.setSliderStyle(juce::Slider::LinearHorizontal);
-        bpm_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
-        bpm_slider_.setRange(40.0, 200.0, 0.5);
-        bpm_slider_.setTextValueSuffix(" BPM");
-        bpm_slider_.onValueChange = [this] { ctx_.target_bpm = (float)bpm_slider_.getValue(); };
-
-        addAndMakeVisible(pitch_section_lbl_);
-        pitch_section_lbl_.setText("PITCH (SEMITONES)", juce::dontSendNotification);
-        pitch_section_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        pitch_section_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
-
-        addAndMakeVisible(pitch_slider_);
-        pitch_slider_.setSliderStyle(juce::Slider::LinearHorizontal);
-        pitch_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
-        pitch_slider_.setRange(-12.0, 12.0, 0.5);
-        pitch_slider_.setTextValueSuffix(" semi");
-        pitch_slider_.onValueChange = [this] { ctx_.pitch_semi = (float)pitch_slider_.getValue(); };
-
-        addAndMakeVisible(reverb_section_lbl_);
-        reverb_section_lbl_.setText("REVERB MIX", juce::dontSendNotification);
-        reverb_section_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        reverb_section_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
-
-        addAndMakeVisible(reverb_slider_);
-        reverb_slider_.setSliderStyle(juce::Slider::LinearHorizontal);
-        reverb_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 24);
-        reverb_slider_.setRange(0.0, 1.0, 0.01);
-        reverb_slider_.onValueChange = [this] { ctx_.reverb_mix = (float)reverb_slider_.getValue(); };
-
-        addAndMakeVisible(chop_mode_lbl_);
-        chop_mode_lbl_.setText("CHOP MODE", juce::dontSendNotification);
-        chop_mode_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        chop_mode_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
-
+        initSection(chop_mode_lbl_, "CHOP MODE");
         addAndMakeVisible(chop_mode_combo_);
-        chop_mode_combo_.addItem("Fixed",      1);
-        chop_mode_combo_.addItem("Beat",       2);
-        chop_mode_combo_.addItem("Onset",      3);
-        chop_mode_combo_.addItem("Bar",        4);
-        chop_mode_combo_.addItem("Energy",     5);
-        chop_mode_combo_.addItem("Structural", 6);
-        chop_mode_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
-        chop_mode_combo_.onChange = [this] {
-            ctx_.chop_mode_idx = chop_mode_combo_.getSelectedItemIndex();
-        };
+        for (int m = 0; m < P::kNumChopModes; ++m)
+            chop_mode_combo_.addItem(P::kChopModeNames[(size_t) m], m + 1);
+        chop_mode_combo_.setTooltip("Off, Fixed length, every N beats, at onsets, per bar, "
+                                    "energy gate, or cuts at section changes");
+        if (ctx_.params != nullptr)
+            chop_mode_att_ = std::make_unique<APVTS::ComboBoxAttachment>(*ctx_.params, P::id::chop_mode, chop_mode_combo_);
+        chop_mode_combo_.onChange = [this] { updateEnablement(); };
 
-        addAndMakeVisible(chop_beats_lbl_);
-        chop_beats_lbl_.setText("CHOP INTERVAL (BEATS)", juce::dontSendNotification);
-        chop_beats_lbl_.setFont(AR::font(AR::FontRole::section_label));
-        chop_beats_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        initSection(chop_beats_lbl_, "CHOP LENGTH (BEATS)");
+        initSlider(chop_beats_slider_, P::id::chop_beats, 60);
 
-        addAndMakeVisible(chop_beats_slider_);
-        chop_beats_slider_.setSliderStyle(juce::Slider::LinearHorizontal);
-        chop_beats_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 24);
-        chop_beats_slider_.setRange(0.25, 8.0, 0.25);
-        chop_beats_slider_.onValueChange = [this] {
-            ctx_.chop_beats = (float)chop_beats_slider_.getValue();
-        };
+        initSection(bass_boost_lbl_, "BASS BOOST (dB)");
+        initSlider(bass_boost_slider_, P::id::bass_boost_db, 60, " dB");
+        initSection(drums_tempo_lbl_, "DRUMS TEMPO");
+        initSlider(drums_tempo_slider_, P::id::drums_tempo, 60, juce::String::fromUTF8("\xC3\x97"));
 
         addAndMakeVisible(back_btn_);
         back_btn_.setButtonText("< Back");
@@ -111,25 +73,31 @@ public:
         };
     }
 
+    ~ScreenModeParams() override { save_dialog_.reset(); }
+
     void onEnter() override
     {
-        preset_combo_.clear(juce::dontSendNotification);
-        for (int i = 0; i < (int)ctx_.presets.size(); ++i)
-            preset_combo_.addItem(ctx_.presets[(size_t)i].name, i + 1);
-        if (!ctx_.presets.empty())
-            preset_combo_.setSelectedItemIndex(ctx_.selected_preset_idx,
-                                               juce::dontSendNotification);
+        refreshPresetCombo();
 
-        source_bpm_lbl_.setText(ctx_.detected_bpm > 0.0f
-                                    ? "Source: " + juce::String(ctx_.detected_bpm, 1) + " BPM"
-                                    : juce::String("Source: -- BPM (120 assumed)"),
+        const bool known = ctx_.detected_bpm > 0.0f;
+        source_bpm_lbl_.setText(known ? "Source: " + juce::String(ctx_.detected_bpm, 1) + " BPM"
+                                      : juce::String("Source: tempo unknown"),
                                 juce::dontSendNotification);
-        bpm_slider_       .setValue(ctx_.target_bpm, juce::dontSendNotification);
-        pitch_slider_     .setValue(ctx_.pitch_semi,  juce::dontSendNotification);
-        reverb_slider_    .setValue(ctx_.reverb_mix,  juce::dontSendNotification);
-        chop_beats_slider_.setValue(ctx_.chop_beats,  juce::dontSendNotification);
-        chop_mode_combo_  .setSelectedItemIndex(ctx_.chop_mode_idx, juce::dontSendNotification);
+        bpm_section_lbl_.setText(known ? "TARGET BPM" : "TEMPO", juce::dontSendNotification);
 
+        // Shown as ratio x detected tempo; typed BPM values become a ratio.
+        const float src = ctx_.detected_bpm;
+        bpm_slider_.textFromValueFunction = [src](double ratio) {
+            return src > 0.0f ? juce::String(ratio * src, 1) + " BPM"
+                              : juce::String::fromUTF8("\xC3\x97") + juce::String(ratio, 2);
+        };
+        bpm_slider_.valueFromTextFunction = [src](const juce::String& t) {
+            const double v = t.retainCharacters("0123456789.").getDoubleValue();
+            return src > 0.0f ? v / src : v;
+        };
+        bpm_slider_.updateText();
+
+        updateEnablement();
         resized();
         repaint();
     }
@@ -147,10 +115,10 @@ public:
         constexpr int LABEL_H     = 20;
         constexpr int CONTROL_H   = 32;
         constexpr int SECTION_GAP = 16;
+        constexpr int COL_GAP     = 24;
 
         b.removeFromTop(16);
 
-        // Preset row: label spans full width; combo + "Save as Preset" button inline
         preset_lbl_.setBounds(b.removeFromTop(LABEL_H));
         b.removeFromTop(4);
         auto comboRow = b.removeFromTop(CONTROL_H);
@@ -176,13 +144,17 @@ public:
         reverb_slider_.setBounds(b.removeFromTop(CONTROL_H));
         b.removeFromTop(SECTION_GAP);
 
-        chop_mode_lbl_.setBounds(b.removeFromTop(LABEL_H));
-        b.removeFromTop(4);
-        chop_mode_combo_.setBounds(b.removeFromTop(CONTROL_H));
-        b.removeFromTop(8);
-        chop_beats_lbl_.setBounds(b.removeFromTop(LABEL_H));
-        b.removeFromTop(4);
-        chop_beats_slider_.setBounds(b.removeFromTop(CONTROL_H));
+        auto twoColumns = [&](juce::Label& l1, juce::Component& c1, juce::Label& l2, juce::Component& c2) {
+            auto labels   = b.removeFromTop(LABEL_H);
+            b.removeFromTop(4);
+            auto controls = b.removeFromTop(CONTROL_H);
+            const int w = (labels.getWidth() - COL_GAP) / 2;
+            l1.setBounds(labels.removeFromLeft(w));   labels.removeFromLeft(COL_GAP);   l2.setBounds(labels);
+            c1.setBounds(controls.removeFromLeft(w)); controls.removeFromLeft(COL_GAP); c2.setBounds(controls);
+        };
+        twoColumns(chop_mode_lbl_, chop_mode_combo_, chop_beats_lbl_, chop_beats_slider_);
+        b.removeFromTop(SECTION_GAP);
+        twoColumns(bass_boost_lbl_, bass_boost_slider_, drums_tempo_lbl_, drums_tempo_slider_);
 
         actionBar = actionBar.reduced(0, 16);
         back_btn_  .setBounds(actionBar.removeFromLeft(120));
@@ -190,78 +162,106 @@ public:
     }
 
 private:
+    void initSection(juce::Label& l, const char* text)
+    {
+        addAndMakeVisible(l);
+        l.setText(text, juce::dontSendNotification);
+        l.setFont(AR::font(AR::FontRole::section_label));
+        l.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+    }
+
+    void initSlider(juce::Slider& s, const char* param_id, int text_w, const juce::String& suffix = {})
+    {
+        addAndMakeVisible(s);
+        s.setSliderStyle(juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle(juce::Slider::TextBoxRight, false, text_w, 24);
+        if (ctx_.params != nullptr)
+            slider_atts_.push_back(std::make_unique<APVTS::SliderAttachment>(*ctx_.params, param_id, s));
+        if (suffix.isNotEmpty()) s.setTextValueSuffix(suffix);
+    }
+
+    std::string selectedEngine() const
+    {
+        const int i = ctx_.selected_preset_idx;
+        return (i >= 0 && i < (int) ctx_.presets.size()) ? ctx_.presets[(size_t) i].default_params.engine_id
+                                                          : std::string{};
+    }
+
+    /** Disables the controls the engine ignores, with the reason as tooltip. */
+    void updateEnablement()
+    {
+        namespace P = autoremix::params;
+        const auto engine = selectedEngine();
+        auto set = [&engine](juce::Component& c, juce::Label& l, const char* id, const char* tip) {
+            const bool on = P::param_applies(engine, id);
+            c.setEnabled(on);
+            l.setAlpha(on ? 1.0f : 0.4f);
+            if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(&c))
+                tc->setTooltip(on ? juce::String(tip) : "Not used by the " + juce::String(engine) + " engine");
+        };
+        set(reverb_slider_,      reverb_section_lbl_, P::id::reverb_mix,    "Reverb amount");
+        set(bass_boost_slider_,  bass_boost_lbl_,     P::id::bass_boost_db, "Low-shelf boost on the bass stem");
+        set(drums_tempo_slider_, drums_tempo_lbl_,    P::id::drums_tempo,   "Drum tempo relative to the drum-and-bass grid");
+
+        const int mode = chop_mode_combo_.getSelectedItemIndex();
+        const bool uses_length = mode == (int) P::ChopMode::Fixed || mode == (int) P::ChopMode::Beat;
+        chop_beats_slider_.setEnabled(uses_length);
+        chop_beats_lbl_.setAlpha(uses_length ? 1.0f : 0.4f);
+        chop_beats_slider_.setTooltip(uses_length ? "Chop length in beats of the target tempo"
+                                                  : "Only Fixed and Beat chop use a length");
+    }
+
+    void refreshPresetCombo()
+    {
+        preset_combo_.clear(juce::dontSendNotification);
+        for (int i = 0; i < (int)ctx_.presets.size(); ++i)
+            preset_combo_.addItem(ctx_.presets[(size_t)i].name, i + 1);
+        if (!ctx_.presets.empty())
+            preset_combo_.setSelectedItemIndex(ctx_.selected_preset_idx, juce::dontSendNotification);
+    }
+
     void onPresetChanged()
     {
-        int idx = preset_combo_.getSelectedItemIndex();
+        const int idx = preset_combo_.getSelectedItemIndex();
         if (idx < 0 || idx >= (int)ctx_.presets.size()) return;
-        ctx_.selected_preset_idx = idx;
-        const auto& p = ctx_.presets[(size_t)idx].default_params;
-        const float srcBpm = ctx_.detected_bpm > 0.0f ? ctx_.detected_bpm : 120.0f;
-        float targetBpm = srcBpm * p.tempo_factor;
-        targetBpm = juce::jlimit(40.0f, 200.0f, targetBpm);
-        ctx_.target_bpm = targetBpm;
-        ctx_.pitch_semi = p.pitch_shift_semi;
-        ctx_.reverb_mix = p.reverb_mix;
-        bpm_slider_   .setValue(ctx_.target_bpm, juce::dontSendNotification);
-        pitch_slider_ .setValue(ctx_.pitch_semi,  juce::dontSendNotification);
-        reverb_slider_.setValue(ctx_.reverb_mix,  juce::dontSendNotification);
+        if (ctx_.select_preset) ctx_.select_preset(idx);   // one undo step
+        updateEnablement();
     }
 
     void onClickSavePreset()
     {
-        juce::AlertWindow aw("Save Preset",
-                             "Enter a name for this preset:",
-                             juce::MessageBoxIconType::NoIcon);
-        aw.addTextEditor("name", "", "Preset name:");
-        aw.addButton("Save",   1, juce::KeyPress(juce::KeyPress::returnKey));
-        aw.addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        if (aw.runModalLoop() != 1) return;
+        if (!ctx_.save_preset || save_dialog_ != nullptr) return;
+        save_dialog_ = std::make_unique<juce::AlertWindow>("Save Preset",
+                                                           "Enter a name for this preset:",
+                                                           juce::MessageBoxIconType::NoIcon);
+        save_dialog_->addTextEditor("name", "", "Preset name:");
+        save_dialog_->addButton("Save",   1, juce::KeyPress(juce::KeyPress::returnKey));
+        save_dialog_->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        // Async: a modal loop would block the host (and is unavailable in some).
+        save_dialog_->enterModalState(true, juce::ModalCallbackFunction::create(
+            [safe = juce::Component::SafePointer<ScreenModeParams>(this)](int result) {
+                if (safe != nullptr) safe->onSaveDialogClosed(result);
+            }), false);
+    }
 
-        auto name = aw.getTextEditorContents("name").trim();
-        if (name.isEmpty()) return;
-
-        float src_bpm      = (ctx_.detected_bpm > 0.0f) ? ctx_.detected_bpm : 120.0f;
-        float tempo_factor = ctx_.target_bpm / src_bpm;
-        float chop_ms      = ctx_.chop_beats * (60000.0f / src_bpm);
-
-        static const char* kChopModes[] = {"fixed","beat","onset","bar","energy","structural"};
-
-        autoremix::RemixParams params;
-        params.tempo_factor     = tempo_factor;
-        params.pitch_shift_semi = ctx_.pitch_semi;
-        params.reverb_mix       = ctx_.reverb_mix;
-        params.chop_interval_ms = chop_ms;
-        params.chop_mode        = ctx_.chop_mode_idx + 1;   // temporary until 34.5-08 binds the APVTS
-        params.vocals_gain      = ctx_.vocals_gain;
-        params.drums_gain       = ctx_.drums_gain;
-        params.bass_gain        = ctx_.bass_gain;
-        params.other_gain       = ctx_.other_gain;
-        if (!ctx_.presets.empty() && ctx_.selected_preset_idx < (int)ctx_.presets.size())
-            params.engine_id = ctx_.presets[(size_t)ctx_.selected_preset_idx].id;
+    void onSaveDialogClosed(int result)
+    {
+        const auto name = save_dialog_ != nullptr ? save_dialog_->getTextEditorContents("name").trim()
+                                                  : juce::String();
+        save_dialog_.reset();
+        if (result != 1 || name.isEmpty()) return;
 
         ctx_.set_status("Saving preset...");
-        save_preset_btn_.setEnabled(false);
-
-        save_fn_(name, params, [this, name](bool ok) {
-            save_preset_btn_.setEnabled(true);
-            if (ok) {
-                int found = ctx_.selected_preset_idx;
-                preset_combo_.clear(juce::dontSendNotification);
-                for (int i = 0; i < (int)ctx_.presets.size(); ++i) {
-                    preset_combo_.addItem(ctx_.presets[(size_t)i].name, i + 1);
-                    if (ctx_.presets[(size_t)i].name == name)
-                        found = i;
-                }
-                preset_combo_.setSelectedItemIndex(found, juce::dontSendNotification);
-                ctx_.selected_preset_idx = found;
-                ctx_.set_status("Preset saved: " + name);
+        ctx_.save_preset(name, [safe = juce::Component::SafePointer<ScreenModeParams>(this), name](juce::String error) {
+            if (safe == nullptr) return;
+            if (error.isEmpty()) {
+                safe->refreshPresetCombo();
+                safe->ctx_.set_status("Preset saved: " + name);
             } else {
-                ctx_.set_status("Error: preset save failed.");
+                safe->ctx_.set_status("Preset not saved: " + error);
             }
         });
     }
-
-    SavePresetFn   save_fn_;
 
     juce::Label    preset_lbl_;
     juce::ComboBox preset_combo_;
@@ -282,8 +282,18 @@ private:
     juce::Label    chop_beats_lbl_;
     juce::Slider   chop_beats_slider_;
 
+    juce::Label  bass_boost_lbl_;
+    juce::Slider bass_boost_slider_;
+    juce::Label  drums_tempo_lbl_;
+    juce::Slider drums_tempo_slider_;
+
     juce::TextButton back_btn_;
     juce::TextButton render_btn_;
+
+    // After the controls they bind: destroyed first.
+    std::vector<std::unique_ptr<APVTS::SliderAttachment>> slider_atts_;
+    std::unique_ptr<APVTS::ComboBoxAttachment>            chop_mode_att_;
+    std::unique_ptr<juce::AlertWindow>                    save_dialog_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenModeParams)
 };

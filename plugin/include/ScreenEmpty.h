@@ -356,7 +356,9 @@ private:
             if (cancelled || job_id != analysis_job_id_) return;  // a newer job owns the UI
             analysing_            = false;
             analysis_interrupted_ = false;
+            const float old_bpm = ctx_.detected_bpm;
             ctx_.detected_bpm   = out.info.bpm > 0.0f ? out.info.bpm : 0.0f;   // 0 = unknown
+            if (ctx_.tempo_detected) ctx_.tempo_detected(old_bpm, ctx_.detected_bpm);
             ctx_.detected_key   = juce::String(out.info.key);
             // A failed or inconclusive analysis still lets the user go on.
             prepare_btn_.setEnabled(true);

@@ -17,6 +17,9 @@
 #include "dsp/NativeMashupEngine.h"
 #include "dsp/NativePresetTypes.h"
 #include "dsp/NativePresetLoaders.h"
+#include "dsp/NativePresetWriter.h"
+#include "params/ParamLayout.h"
+#include "params/ParamOverrides.h"
 #include "dsp/ModelDownloader.h"
 #include "jobs/JobRunner.h"
 #include "jobs/NativeJobs.h"
@@ -84,8 +87,18 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
     setLookAndFeel(&laf_);
     juce::Component::setSize(960, 600);
     drawAndConfigComponents();
+    setWantsKeyboardFocus(true);       // undo / redo shortcuts
+    addMouseListener(this, true);      // every click on a control starts an undo step
 
     ctx_.jobs     = &audioProcessor.getJobRunner();
+    ctx_.params   = &audioProcessor.getValueTreeState();
+    ctx_.undo     = &audioProcessor.getUndoManager();
+    ctx_.select_preset  = [this](int idx) { selectPreset(idx, true); };
+    ctx_.save_preset    = [this](const juce::String& name, std::function<void(juce::String)> done) {
+        const auto error = saveUserPreset(name);
+        if (done) done(error);
+    };
+    ctx_.tempo_detected = [this](float, float bpm) { onTempoDetected(bpm); };
     ctx_.navigate = [this](ScreenId id) { navigateTo(id); };
     // Callable from any thread; the post only runs while this editor is alive (R-01).
     ctx_.set_status = [this, alive = autoremix::jobs::Receiver(alive_)](const juce::String& msg) {
@@ -128,15 +141,8 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
 
     // ── Native registries (synchronous; presets are embedded BinaryData) ─────
     {
-        auto native_remix  = autoremix::dsp::presets::load_remix_presets();
         auto native_mashup = autoremix::dsp::presets::load_mashup_presets();
-
-        native_remix_presets_ = native_remix;     // keep for engine lookup
-
-        presets_.clear();
-        presets_.reserve(native_remix.size());
-        for (auto& nr : native_remix) presets_.push_back(to_preset_info(nr));
-        ctx_.presets = presets_;
+        reloadRemixPresets();
 
         ctx_.mashup_presets.clear();
         ctx_.mashup_presets.reserve(native_mashup.size());
@@ -153,7 +159,13 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
             separator_combo_.addItem(separators_[(size_t)i].display_name, i + 1);
         separator_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
 
-        if (!presets_.empty()) loadEngineDefaults(0);
+        // The processor's state names the preset its values came from; a new
+        // instance starts on the first preset's values (not an undo step).
+        const auto stored = audioProcessor.getValueTreeState().state
+                                .getProperty(autoremix::params::kPresetIdProperty).toString().toStdString();
+        const int found = presetIndex(stored);
+        if (found >= 0) ctx_.selected_preset_idx = found;
+        else if (!presets_.empty()) selectPreset(0, false);
     }
 
     navigateTo(ScreenId::Empty, false);
@@ -330,19 +342,93 @@ void AutoRemixAudioProcessorEditor::drawAndConfigComponents()
 }
 
 //==============================================================================
-void AutoRemixAudioProcessorEditor::loadEngineDefaults(int idx)
+int AutoRemixAudioProcessorEditor::presetIndex(const std::string& id) const
 {
-    if (presets_.empty() || idx < 0 || (size_t)idx >= presets_.size()) return;
+    for (size_t i = 0; i < presets_.size(); ++i)
+        if (presets_[i].id == id) return (int) i;
+    return -1;
+}
+
+void AutoRemixAudioProcessorEditor::reloadRemixPresets()
+{
+    native_remix_presets_ = autoremix::dsp::presets::load_remix_presets();
+    presets_.clear();
+    presets_.reserve(native_remix_presets_.size());
+    for (auto& nr : native_remix_presets_) presets_.push_back(to_preset_info(nr));
+    ctx_.presets = presets_;
+}
+
+void AutoRemixAudioProcessorEditor::selectPreset(int idx, bool undoable)
+{
+    if (idx < 0 || (size_t) idx >= native_remix_presets_.size()) return;
+    namespace P = autoremix::params;
+    auto& apvts = audioProcessor.getValueTreeState();
+    const auto& preset = native_remix_presets_[(size_t) idx];
     ctx_.selected_preset_idx = idx;
-    auto& p = presets_[(size_t)idx].default_params;
-    double source_bpm = (ctx_.detected_bpm > 0.0f) ? (double)ctx_.detected_bpm : 120.0;
-    double target_bpm = std::clamp(p.tempo_factor * source_bpm, 40.0, 200.0);
-    ctx_.target_bpm  = (float)target_bpm;
-    ctx_.pitch_semi  = p.pitch_shift_semi;
-    ctx_.reverb_mix  = p.reverb_mix;
-    double beat_ms   = 60000.0 / source_bpm;
-    double beats     = std::clamp(p.chop_interval_ms / beat_ms, 0.25, 16.0);
-    ctx_.chop_beats  = (float)beats;
+    chop_derived_bpm_ = ctx_.detected_bpm;
+
+    if (undoable) audioProcessor.getUndoManager().beginNewTransaction("Preset " + juce::String(preset.name));
+    P::apply_remix_values(apvts, P::params_from_preset(preset, ctx_.detected_bpm), undoable);
+    apvts.state.setProperty(P::kPresetIdProperty, juce::String(preset.id), nullptr);
+}
+
+void AutoRemixAudioProcessorEditor::onTempoDetected(float bpm)
+{
+    // A Fixed chop length still at the preset's value follows the new tempo,
+    // so the preset's own interval in ms is kept (R-15).
+    namespace P = autoremix::params;
+    const int idx = ctx_.selected_preset_idx;
+    if (idx < 0 || (size_t) idx >= native_remix_presets_.size()) return;
+    auto& apvts = audioProcessor.getValueTreeState();
+    const auto& base = native_remix_presets_[(size_t) idx].baseline;
+    const auto now = P::snapshot_remix(apvts);
+    if (now.chop_mode == (int) P::ChopMode::Fixed && base.chop_interval_ms > 0.0f) {
+        const float was = P::chop_beats_from_ms(base.chop_interval_ms, chop_derived_bpm_, base.tempo_factor);
+        if (std::abs(now.chop_beats - was) < 1e-4f)
+            P::set_plain_no_undo(apvts, P::id::chop_beats,
+                                 P::chop_beats_from_ms(base.chop_interval_ms, bpm, base.tempo_factor));
+    }
+    chop_derived_bpm_ = bpm;
+}
+
+juce::String AutoRemixAudioProcessorEditor::saveUserPreset(const juce::String& name)
+{
+    namespace pre = autoremix::dsp::presets;
+    const int idx = ctx_.selected_preset_idx;
+    if (idx < 0 || (size_t) idx >= native_remix_presets_.size()) return "no preset selected";
+
+    auto p = autoremix::params::snapshot_remix(audioProcessor.getValueTreeState());
+    p.detected_bpm = ctx_.detected_bpm;
+    const auto id = pre::unique_preset_id(name.toStdString(), native_remix_presets_);
+    const auto r  = pre::write_user_preset(native_remix_presets_[(size_t) idx], p, name.toStdString(), id,
+                                           pre::user_remix_dir());
+    if (r.failed()) return r.getErrorMessage();
+
+    reloadRemixPresets();
+    const int found = presetIndex(id);
+    if (found >= 0) {
+        ctx_.selected_preset_idx = found;
+        audioProcessor.getValueTreeState().state.setProperty(autoremix::params::kPresetIdProperty,
+                                                             juce::String(id), nullptr);
+    }
+    return {};
+}
+
+bool AutoRemixAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
+{
+    auto& undo = audioProcessor.getUndoManager();
+    const auto mods = key.getModifiers();
+    if (!mods.isCommandDown()) return false;
+    const int code = key.getKeyCode();
+    if ((code == 'Z' || code == 'z') && !mods.isShiftDown()) { undo.beginNewTransaction(); return undo.undo(); }
+    if ((code == 'Z' || code == 'z') || code == 'Y' || code == 'y') { undo.beginNewTransaction(); return undo.redo(); }
+    return false;
+}
+
+void AutoRemixAudioProcessorEditor::mouseDown(const juce::MouseEvent&)
+{
+    // Each click or drag on a control is its own undo step.
+    audioProcessor.getUndoManager().beginNewTransaction();
 }
 
 //==============================================================================
@@ -389,18 +475,7 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
             break;
 
         case ScreenId::ModeParams: {
-            auto* s = new ScreenModeParams(
-                ctx_,
-                [](const juce::String& /*name*/,
-                   const autoremix::RemixParams& /*params*/,
-                   std::function<void(bool)> on_complete) {
-                    // Phase 27-01: savePreset is a no-op. Custom-preset
-                    // authoring stays out of scope; native loaders only
-                    // read. Revisit in v4.1 if users ask for it.
-                    if (on_complete) on_complete(false);
-                }
-            );
-            newScreen.reset(s);
+            newScreen = std::make_unique<ScreenModeParams>(ctx_);
             break;
         }
         case ScreenId::Render: {

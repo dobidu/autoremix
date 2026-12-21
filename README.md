@@ -133,15 +133,25 @@ From here, **Remix >** goes to a single-track remix and **Mashup >** opens track
 
 ### 4. Pick a style
 
-Choose one of the [16 remix styles](#remix-styles). Each one sets defaults you can override:
+Choose one of the [16 remix styles](#remix-styles). Each one sets defaults you can override.
+Every control is a host parameter, so it can be automated and is saved with the project.
+Ctrl+Z / Cmd+Z undoes a change (Shift for redo); picking a style is one undo step.
 
 | Control | Range | Notes |
 |---|---|---|
-| Target BPM | 40–200 | Starts at the style's tempo factor × detected BPM |
+| Target BPM | 0.5–2 × detected BPM | Shown in BPM; starts at the style's tempo factor |
 | Pitch | −12 to +12 semitones | |
-| Reverb mix | 0–1 | |
-| Chop mode | Fixed · Beat · Onset · Bar · Energy · Structural | Effect-chain styles only |
-| Chop beats | 0.25–8 | For Fixed and Beat modes |
+| Reverb mix | 0–1 | Not used by Drum & Bass |
+| Chop mode | Off · Fixed · Beat · Onset · Bar · Energy · Structural | Runs on the mixed result; Chop & Screw's Fixed mode is its own chop |
+| Chop length | 0.25–8 beats | For Fixed and Beat modes |
+| Bass boost | −12 to +12 dB | Drum & Bass and effect-chain styles |
+| Drums tempo | 0.5–2 × | Drum & Bass only |
+
+Controls a style does not use are greyed out. Stem gain, mute and solo (step 3) apply to
+playback and to the render; solo wins over mute. On effect-chain styles the sliders adjust the
+chain's own steps, so at the style's defaults the render is the style unchanged.
+**Save as Preset** stores the current values as a new style in your
+[modes folder](#custom-presets), based on the selected one.
 
 ![Mode and parameters with the Phonk style](docs/screenshots/05_mode_params.png)
 
@@ -165,10 +175,10 @@ set the target BPM and key, and open **Advanced ▾** for five feel knobs:
 
 | Knob | Range | Effect |
 |---|---|---|
-| Tempo mod | 0.5–1.5× | On top of the target BPM. 0.75 sounds slowed, 1.3 sounds nightcore |
+| Tempo mod | 0.5–2× | On top of the target BPM. 0.75 sounds slowed, 1.3 sounds nightcore |
 | Master pitch | −12 to +12 semitones | Applied after key matching |
 | Reverb mix / room | 0–1 | Master reverb |
-| HPF track B | 0–400 Hz | Keeps two bass lines from fighting |
+| HPF track B | 0–2000 Hz | Keeps two bass lines from fighting |
 
 ![Mashup mixer with Vocal Acapella template and Advanced open](docs/screenshots/08_mashup.png)
 
@@ -241,7 +251,9 @@ start-up, next to them:
 | Samples | `~/.config/autoremix/samples/` | `~/Library/autoremix/samples/` | `%APPDATA%\autoremix\samples\` |
 
 Files are validated as they load. A file without an `id` is skipped. Unknown ops are dropped,
-and out-of-range values are clamped. The full schema is
+and out-of-range values are clamped to the ranges of the plugin's controls. A style saved with
+**Save as Preset** names the style it was made from in `"base"` and keeps only its values and
+`"chop"` setting; it is skipped if that base style is gone. The full schema is
 [`sidecar/server/presets/schema.json`](sidecar/server/presets/schema.json). The built-in presets in the
 same folder make good starting points.
 
@@ -464,10 +476,9 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 
 - **Offline rendering only.** Remixes are rendered, not processed live. Previews are not synced to the host transport.
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
-- **Save as Preset** in the style screen is disabled for now. To make your own styles, write JSON files (see [Custom presets](#custom-presets)).
 - **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, but the UI does not show them yet.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
-- **No host parameters yet.** Render settings are not automatable, and the plugin does not save its state with the DAW project.
+- **Session state.** The project saves the parameters and the selected style, but not the loaded files or stems yet: reopening a project starts from the file drop screen.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 
 ---

@@ -21,10 +21,14 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout make_layout()
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> ps;
     for (size_t i = 0; i < kHostFloatCount; ++i) {
         const auto& f = kFloats[i];
+        // Decimals follow the step (continuous: 2), for the host and the UI.
+        const int decimals = f.step >= 1.0f ? 0 : f.step >= 0.1f ? 1 : 2;
         ps.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { f.id, 1 }, f.name,
             juce::NormalisableRange<float>(f.min, f.max, f.step), f.def,
-            juce::AudioParameterFloatAttributes().withLabel(f.unit)));
+            juce::AudioParameterFloatAttributes()
+                .withLabel(f.unit)
+                .withStringFromValueFunction([decimals](float v, int) { return juce::String(v, decimals); })));
     }
     for (const auto& c : kChoices) {
         juce::StringArray names;
@@ -48,6 +52,17 @@ inline void set_plain(juce::AudioProcessorValueTreeState& s, const char* id, flo
     }
 }
 
+/** Sets a parameter through the state tree, outside the undo history (used
+ *  for values the user did not set: the first preset, a re-derived chop length). */
+inline void set_plain_no_undo(juce::AudioProcessorValueTreeState& s, const char* id, float v)
+{
+    auto node = s.state.getChildWithProperty("id", juce::String(id));
+    if (node.isValid()) node.setProperty("value", v, nullptr);
+}
+
+/** Selected preset id, kept in the saved state (not a host parameter). */
+inline constexpr const char* kPresetIdProperty = "preset_id";
+
 /** Plain value; safe on the audio thread (atomic read). */
 inline float get_plain(const juce::AudioProcessorValueTreeState& s, const char* id)
 {
@@ -57,15 +72,17 @@ inline float get_plain(const juce::AudioProcessorValueTreeState& s, const char* 
 
 /** Writes the render values of `p` (not the stem mix). The caller opens the
  *  undo transaction, so selecting a preset is one undo step. */
-inline void apply_remix_values(juce::AudioProcessorValueTreeState& s, const autoremix::RemixParams& p)
+inline void apply_remix_values(juce::AudioProcessorValueTreeState& s, const autoremix::RemixParams& p,
+                               bool record_undo = true)
 {
-    set_plain(s, id::tempo_ratio,   p.tempo_factor);
-    set_plain(s, id::pitch_semi,    p.pitch_shift_semi);
-    set_plain(s, id::reverb_mix,    p.reverb_mix);
-    set_plain(s, id::bass_boost_db, p.bass_boost_db);
-    set_plain(s, id::drums_tempo,   p.drums_tempo_factor);
-    set_plain(s, id::chop_beats,    p.chop_beats);
-    set_plain(s, id::chop_mode,     (float) p.chop_mode);
+    auto set = record_undo ? &set_plain : &set_plain_no_undo;
+    set(s, id::tempo_ratio,   p.tempo_factor);
+    set(s, id::pitch_semi,    p.pitch_shift_semi);
+    set(s, id::reverb_mix,    p.reverb_mix);
+    set(s, id::bass_boost_db, p.bass_boost_db);
+    set(s, id::drums_tempo,   p.drums_tempo_factor);
+    set(s, id::chop_beats,    p.chop_beats);
+    set(s, id::chop_mode,     (float) p.chop_mode);
 }
 
 /** Reads every render value, stem mix included. */

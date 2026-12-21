@@ -5,6 +5,7 @@
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
 #include "ScreenBase.h"
+#include "params/ParamLayout.h"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ScreenMashup — two-column mashup mixer.
@@ -79,24 +80,14 @@ public:
             resized();
         };
 
-        initAdvancedSlider(tempo_mod_lbl_,     "TEMPO MOD",  tempo_mod_slider_,
-                           0.5, 1.5, 0.01, 1.0,
-                           [this] { ctx_.mashup_bpm_modifier = (float)tempo_mod_slider_.getValue(); },
+        // Ranges and values come from the host parameters (34.5-08).
+        namespace P = autoremix::params;
+        initAdvancedSlider(tempo_mod_lbl_,     "TEMPO MOD",    tempo_mod_slider_,     P::id::mash_bpm_mod,
                            juce::String::fromUTF8("\xC3\x97"));   // ×
-        initAdvancedSlider(master_pitch_lbl_,  "MASTER PITCH", master_pitch_slider_,
-                           -12.0, 12.0, 1.0, 0.0,
-                           [this] { ctx_.mashup_master_pitch_offset_semi = (float)master_pitch_slider_.getValue(); },
-                           " semi");
-        initAdvancedSlider(master_reverb_lbl_, "REVERB MIX", master_reverb_slider_,
-                           0.0, 1.0, 0.01, 0.0,
-                           [this] { ctx_.mashup_master_reverb_mix = (float)master_reverb_slider_.getValue(); });
-        initAdvancedSlider(reverb_room_lbl_,   "REVERB ROOM", reverb_room_slider_,
-                           0.0, 1.0, 0.01, 0.5,
-                           [this] { ctx_.mashup_master_reverb_room = (float)reverb_room_slider_.getValue(); });
-        initAdvancedSlider(hpf_b_lbl_,         "HPF TRACK B", hpf_b_slider_,
-                           0.0, 400.0, 1.0, 0.0,
-                           [this] { ctx_.mashup_highpass_b_hz = (float)hpf_b_slider_.getValue(); },
-                           " Hz");
+        initAdvancedSlider(master_pitch_lbl_,  "MASTER PITCH", master_pitch_slider_,  P::id::mash_pitch, " semi");
+        initAdvancedSlider(master_reverb_lbl_, "REVERB MIX",   master_reverb_slider_, P::id::mash_reverb_mix);
+        initAdvancedSlider(reverb_room_lbl_,   "REVERB ROOM",  reverb_room_slider_,   P::id::mash_reverb_room);
+        initAdvancedSlider(hpf_b_lbl_,         "HPF TRACK B",  hpf_b_slider_,         P::id::mash_hpf_b_hz, " Hz");
 
         // Track A column header
         addAndMakeVisible(a_header_lbl_);
@@ -117,8 +108,8 @@ public:
         b_info_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
 
         for (size_t i = 0; i < kStemNames.size(); ++i) {
-            initStemRow(rows_a_[i], kStemNames[i], /*is_b=*/false);
-            initStemRow(rows_b_[i], kStemNames[i], /*is_b=*/true);
+            initStemRow(rows_a_[i], kStemNames[i], autoremix::params::id::mash_gain_a[i]);
+            initStemRow(rows_b_[i], kStemNames[i], autoremix::params::id::mash_gain_b[i]);
         }
 
         addAndMakeVisible(target_bpm_lbl_);
@@ -212,17 +203,7 @@ public:
             }
         }
 
-        for (size_t i = 0; i < kStemNames.size(); ++i) {
-            applyGainToSlider(rows_a_[i], ctx_.mashup_gains_a, kStemNames[i]);
-            applyGainToSlider(rows_b_[i], ctx_.mashup_gains_b, kStemNames[i]);
-        }
-
         populateTemplateCombo();
-        tempo_mod_slider_    .setValue(ctx_.mashup_bpm_modifier,             juce::dontSendNotification);
-        master_pitch_slider_ .setValue(ctx_.mashup_master_pitch_offset_semi, juce::dontSendNotification);
-        master_reverb_slider_.setValue(ctx_.mashup_master_reverb_mix,        juce::dontSendNotification);
-        reverb_room_slider_  .setValue(ctx_.mashup_master_reverb_room,       juce::dontSendNotification);
-        hpf_b_slider_        .setValue(ctx_.mashup_highpass_b_hz,            juce::dontSendNotification);
 
         status_lbl_.setVisible(false);
         generate_btn_.setEnabled(true);
@@ -332,7 +313,7 @@ private:
         juce::Slider gain;
     };
 
-    void initStemRow(StemRow& row, const char* name, bool is_b)
+    void initStemRow(StemRow& row, const char* name, const char* param_id)
     {
         row.name = name;
 
@@ -344,13 +325,15 @@ private:
         addAndMakeVisible(row.gain);
         row.gain.setSliderStyle(juce::Slider::LinearHorizontal);
         row.gain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 22);
-        row.gain.setRange(0.0, 2.0, 0.01);
         row.gain.setTextValueSuffix(juce::String::fromUTF8("\xC3\x97"));   // ×
-        row.gain.setValue(1.0, juce::dontSendNotification);
-        row.gain.onValueChange = [this, &row, is_b] {
-            auto& dst = is_b ? ctx_.mashup_gains_b : ctx_.mashup_gains_a;
-            dst[row.name] = (float)row.gain.getValue();
-        };
+        attach(row.gain, param_id);
+    }
+
+    void attach(juce::Slider& slider, const char* param_id)
+    {
+        if (ctx_.params != nullptr)
+            attachments_.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+                *ctx_.params, param_id, slider));
     }
 
     static void layoutStemRow(StemRow& row, juce::Rectangle<int> r)
@@ -361,9 +344,7 @@ private:
     }
 
     void initAdvancedSlider(juce::Label& lbl, const char* text, juce::Slider& slider,
-                            double minV, double maxV, double step, double def,
-                            std::function<void()> on_change,
-                            const juce::String& suffix = {})
+                            const char* param_id, const juce::String& suffix = {})
     {
         addAndMakeVisible(lbl);
         lbl.setText(text, juce::dontSendNotification);
@@ -374,11 +355,9 @@ private:
         addAndMakeVisible(slider);
         slider.setSliderStyle(juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 22);
-        slider.setRange(minV, maxV, step);
         if (suffix.isNotEmpty()) slider.setTextValueSuffix(suffix);
-        slider.setValue(def, juce::dontSendNotification);
         slider.setVisible(false);
-        slider.onValueChange = std::move(on_change);
+        attach(slider, param_id);
     }
 
     void populateTemplateCombo()
@@ -398,28 +377,15 @@ private:
         }
         const auto& p = ctx_.mashup_presets[(size_t)(comboIdx - 1)];
         ctx_.selected_mashup_preset_idx = comboIdx - 1;
-        ctx_.mashup_gains_a = p.stem_gains_a;
-        ctx_.mashup_gains_b = p.stem_gains_b;
-        ctx_.mashup_bpm_modifier             = p.bpm_modifier;
-        ctx_.mashup_master_pitch_offset_semi = p.master_pitch_offset_semi;
-        ctx_.mashup_master_reverb_mix        = p.master_reverb_mix;
-        ctx_.mashup_master_reverb_room       = p.master_reverb_room;
-        ctx_.mashup_highpass_b_hz            = p.highpass_b_hz;
+        if (ctx_.params != nullptr) {            // knobs + gains: one undo step
+            if (ctx_.undo != nullptr) ctx_.undo->beginNewTransaction("Mashup template " + juce::String(p.name));
+            autoremix::params::apply_mashup_template(*ctx_.params, p);
+        }
         if (p.target_bpm_mode == "absolute" && p.target_bpm_absolute > 0.0f)
             ctx_.mashup_target_bpm = p.target_bpm_absolute;
         if (p.target_key_mode == "absolute" && !p.target_key_absolute.empty())
             ctx_.mashup_target_key = juce::String(p.target_key_absolute);
 
-        // Refresh sliders from ctx_
-        for (size_t i = 0; i < kStemNames.size(); ++i) {
-            applyGainToSlider(rows_a_[i], ctx_.mashup_gains_a, kStemNames[i]);
-            applyGainToSlider(rows_b_[i], ctx_.mashup_gains_b, kStemNames[i]);
-        }
-        tempo_mod_slider_    .setValue(ctx_.mashup_bpm_modifier,             juce::dontSendNotification);
-        master_pitch_slider_ .setValue(ctx_.mashup_master_pitch_offset_semi, juce::dontSendNotification);
-        master_reverb_slider_.setValue(ctx_.mashup_master_reverb_mix,        juce::dontSendNotification);
-        reverb_room_slider_  .setValue(ctx_.mashup_master_reverb_room,       juce::dontSendNotification);
-        hpf_b_slider_        .setValue(ctx_.mashup_highpass_b_hz,            juce::dontSendNotification);
         target_bpm_slider_   .setValue(ctx_.mashup_target_bpm,               juce::dontSendNotification);
     }
 
@@ -491,15 +457,6 @@ private:
         return juce::File(path).getFileName();
     }
 
-    static void applyGainToSlider(StemRow& row,
-                                  const std::unordered_map<std::string, float>& gains,
-                                  const char* key)
-    {
-        auto it = gains.find(key);
-        float v = (it != gains.end()) ? it->second : 1.0f;
-        row.gain.setValue(v, juce::dontSendNotification);
-    }
-
     void handleGenerate()
     {
         if (!ctx_.run_mashup) {
@@ -526,16 +483,11 @@ private:
             && ctx_.selected_separator_idx >= 0
             && (size_t)ctx_.selected_separator_idx < ctx_.separators.size())
             params.separator_id = ctx_.separators[(size_t)ctx_.selected_separator_idx].id;
-        params.stem_gains_a            = ctx_.mashup_gains_a;
-        params.stem_gains_b            = ctx_.mashup_gains_b;
         params.target_bpm              = ctx_.mashup_target_bpm;
         params.has_target_bpm          = ctx_.mashup_target_bpm > 0.0f;
         params.target_key              = ctx_.mashup_target_key.toStdString();
-        params.bpm_modifier            = ctx_.mashup_bpm_modifier;
-        params.master_pitch_offset_semi = ctx_.mashup_master_pitch_offset_semi;
-        params.master_reverb_mix       = ctx_.mashup_master_reverb_mix;
-        params.master_reverb_room      = ctx_.mashup_master_reverb_room;
-        params.highpass_b_hz           = ctx_.mashup_highpass_b_hz;
+        if (ctx_.params != nullptr)              // knobs + per-track stem gains
+            autoremix::params::fill_mashup(*ctx_.params, params);
 
         // The job can finish after this screen is gone (R-02): guard on our Lifetime.
         ctx_.run_mashup(std::move(params),
@@ -599,6 +551,9 @@ private:
     juce::Label  master_reverb_lbl_;juce::Slider master_reverb_slider_;
     juce::Label  reverb_room_lbl_;  juce::Slider reverb_room_slider_;
     juce::Label  hpf_b_lbl_;        juce::Slider hpf_b_slider_;
+
+    // After every control they bind: destroyed first.
+    std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments_;
 
     autoremix::jobs::Lifetime alive_ = autoremix::jobs::make_lifetime();
 

@@ -171,3 +171,60 @@ TEST_CASE("R-13: stem mute and solo parameters silence live stems", "[params][R-
 
     proc.releaseResources();
 }
+
+// ── Editor binding (34.5-08 Task 3) ─────────────────────────────────────────
+
+#include "PluginEditor.h"
+#include "ScreenContext.h"
+#include "params/ParamOverrides.h"
+
+struct EditorTestAccess {
+    static ScreenContext& ctx(AutoRemixAudioProcessorEditor& e) { return e.ctx_; }
+};
+
+TEST_CASE("Editor: a new instance starts on the first preset; selecting one is one undo step",
+          "[params][R-14][editor]")
+{
+    REQUIRE_DISPLAY();
+    AutoRemixAudioProcessor proc;
+    auto& s = proc.getValueTreeState();
+    std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+    auto* editor = dynamic_cast<AutoRemixAudioProcessorEditor*>(ed.get());
+    REQUIRE(editor != nullptr);
+    auto& ctx = EditorTestAccess::ctx(*editor);
+    REQUIRE(ctx.presets.size() > 2);
+    pump(300);
+
+    // First preset's values, and not an undo step.
+    const auto first = ctx.presets[0].id;
+    CHECK(s.state.getProperty(P::kPresetIdProperty).toString().toStdString() == first);
+    CHECK_FALSE(proc.getUndoManager().canUndo());
+
+    const float before = plain(s, P::id::pitch_semi);
+    int other = -1;                               // a preset with a different pitch
+    for (int i = 1; i < (int) ctx.presets.size(); ++i)
+        if (std::abs(ctx.presets[(size_t) i].default_params.pitch_shift_semi - before) > 0.5f) { other = i; break; }
+    REQUIRE(other > 0);
+
+    ctx.select_preset(other);
+    pump(300);
+    CHECK_THAT(plain(s, P::id::pitch_semi),
+               WithinAbs(ctx.presets[(size_t) other].default_params.pitch_shift_semi, 1e-4));
+    REQUIRE(proc.getUndoManager().canUndo());
+    proc.getUndoManager().beginNewTransaction();
+    proc.getUndoManager().undo();
+    pump(300);
+    CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(before, 1e-4));
+
+    // Reopening the editor keeps the host's values and preset.
+    ctx.select_preset(other);
+    pump(300);
+    ed.reset();
+    ed.reset(proc.createEditor());
+    pump(300);
+    auto& ctx2 = EditorTestAccess::ctx(*dynamic_cast<AutoRemixAudioProcessorEditor*>(ed.get()));
+    CHECK(ctx2.selected_preset_idx == other);
+    CHECK_THAT(plain(s, P::id::pitch_semi),
+               WithinAbs(ctx.presets[(size_t) other].default_params.pitch_shift_semi, 1e-4));
+    ed.reset();
+}

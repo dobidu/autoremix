@@ -6,6 +6,7 @@
 #include "ScreenBase.h"
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
+#include "params/ParamLayout.h"
 
 class ScreenRender : public ScreenBase,
                      public juce::Timer,
@@ -411,31 +412,15 @@ private:
 
     void startRender()
     {
+        // Snapshot of the host parameters (34.5-08): the job owns a copy.
         autoremix::RemixParams params;
-        // Unknown source tempo: 120 BPM is assumed, as ScreenModeParams shows.
-        const float source_bpm  = (ctx_.detected_bpm > 0.0f) ? ctx_.detected_bpm : 120.0f;
-        params.tempo_factor     = (ctx_.target_bpm > 0.0f) ? (ctx_.target_bpm / source_bpm) : 1.0f;
-        params.pitch_shift_semi = ctx_.pitch_semi;
-        params.reverb_mix       = ctx_.reverb_mix;
-        params.chop_interval_ms = (ctx_.target_bpm > 0.0f)
-                                  ? (ctx_.chop_beats * 60000.0f / ctx_.target_bpm)
-                                  : 0.0f;
-        params.vocals_gain      = ctx_.vocals_muted ? 0.0f : ctx_.vocals_gain;
-        params.drums_gain       = ctx_.drums_muted  ? 0.0f : ctx_.drums_gain;
-        params.bass_gain        = ctx_.bass_muted   ? 0.0f : ctx_.bass_gain;
-        params.other_gain       = ctx_.other_muted  ? 0.0f : ctx_.other_gain;
-
-        static const char* kChopModes[] = {"fixed","beat","onset","bar","energy","structural"};
-        params.chop_mode = ctx_.chop_mode_idx + 1;   // temporary until 34.5-08 binds the APVTS
-
+        if (ctx_.params != nullptr) params = autoremix::params::snapshot_remix(*ctx_.params);
+        params.detected_bpm = ctx_.detected_bpm;     // 0 = unknown; chop length then assumes 120
         if (!ctx_.presets.empty() && ctx_.selected_preset_idx < (int)ctx_.presets.size()) {
-            const auto& preset_params = ctx_.presets[(size_t)ctx_.selected_preset_idx].default_params;
-            params.engine_id    = preset_params.engine_id;
-            params.separator_id = preset_params.separator_id;
+            const auto& preset = ctx_.presets[(size_t)ctx_.selected_preset_idx];
+            params.engine_id    = preset.id;          // render_remix looks the preset up by id
+            params.separator_id = preset.default_params.separator_id;
         }
-
-        if (!ctx_.presets.empty() && ctx_.selected_preset_idx < (int)ctx_.presets.size())
-            params.engine_id = ctx_.presets[(size_t)ctx_.selected_preset_idx].id;
 
         juce::File inFile(ctx_.file_path);
         // Unique per job: a re-run never shares files with a cancelled run (R-19).

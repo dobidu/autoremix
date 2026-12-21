@@ -136,8 +136,12 @@ jobs:
         run: |
           Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
           Expand-Archive pv.zip -DestinationPath pv
-          .\pv\pluginval.exe --strictness-level 5 --validate (Join-Path $env:RUNNER_TEMP 'clean\AutoRemix-${{ matrix.variant }}\AutoRemix.vst3')
-          if ($LASTEXITCODE -ne 0) { throw "pluginval failed ($LASTEXITCODE)" }
+          # pluginval.exe is a GUI-subsystem program: PowerShell does not set
+          # $LASTEXITCODE for it, so wait on the process and read its exit code.
+          $vst = Join-Path $env:RUNNER_TEMP 'clean\AutoRemix-${{ matrix.variant }}\AutoRemix.vst3'
+          $p = Start-Process -FilePath .\pv\pluginval.exe -NoNewWindow -Wait -PassThru `
+                 -ArgumentList '--strictness-level', '5', '--validate', "`"$vst`""
+          if ($p.ExitCode -ne 0) { throw "pluginval failed ($($p.ExitCode))" }
 
       - uses: actions/upload-artifact@v4
         with:

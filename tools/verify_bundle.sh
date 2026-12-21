@@ -59,7 +59,9 @@ Darwin)
                 @rpath/*|@loader_path/*|@executable_path/*|/usr/lib/*|/System/*|"") ;;
                 *) err "$b loads $lib" ;;
             esac
-        done < <(tail -n +2 <<<"$loads")
+        # Dependency lines are indented; the others are headers ("<file>:" or,
+        # for universal binaries, "<file> (architecture arm64):").
+        done < <(grep -E '^[[:space:]]' <<<"$loads")
         while read -r rp; do
             case "$rp" in @loader_path*|@executable_path*|"") ;; *) err "$b has LC_RPATH $rp" ;; esac
         done <<<"$rpaths"

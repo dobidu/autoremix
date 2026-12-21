@@ -96,6 +96,14 @@ struct NativeRemixPreset {
     engines::StemMix                  stem_mix;
     std::vector<engines::EffectStep>  effects;
 
+    // 34.5-08. The values the effect chain was written for: slider moves are
+    // applied to the chain as a delta from these. Equal to `params` except for
+    // a user preset derived from another one ("base"), which keeps the base's.
+    engines::RemixParams              baseline;
+    std::string                       base_id;        // "" = not derived
+    int                               chop_mode  = -1; // params::ChopMode; -1 = from params
+    float                             chop_beats = 0.0f;
+
     // Structure-aware config (Phase 31-03). Optional — empty = legacy behaviour.
     StructureConfig structure;
 };

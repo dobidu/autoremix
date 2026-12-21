@@ -46,6 +46,8 @@ public:
     void stop()                         { want_play_.store(false); }
     void seek(int64_t clip_sample)      { seek_target_.store(std::max<int64_t>(0, clip_sample)); }
     bool wants_play() const             { return want_play_.load(); }
+    /** Playback level (stem gain/mute/solo, 34.5-08); ramps like start/stop. */
+    void set_level(float g)             { level_.store(g); }
     bool is_audible() const             { return audible_.load(); }
     /** Position in clip samples (published once per block). */
     double position() const             { return position_.load(std::memory_order_relaxed); }
@@ -59,6 +61,7 @@ private:
     std::atomic<int64_t>     seek_target_ { -1 };
     std::atomic<double>      position_    { 0.0 };
     std::atomic<bool>        audible_     { false };
+    std::atomic<float>       level_       { 1.0f };
 
     // audio thread only
     const Clip* cur_          = nullptr;

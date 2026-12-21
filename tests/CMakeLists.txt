@@ -11,6 +11,7 @@ add_executable(autoremix_tests
   test_analysis.cpp
   test_resample_mashup.cpp
   test_determinism_safety.cpp
+  test_params.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE
@@ -89,6 +90,7 @@ add_executable(autoremix_plugin_tests
   plugin/docs_screenshots.cpp
   plugin/test_job_sample_rate.cpp
   plugin/test_model_download.cpp
+  plugin/test_apvts.cpp
 )
 
 target_include_directories(autoremix_plugin_tests PRIVATE

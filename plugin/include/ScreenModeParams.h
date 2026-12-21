@@ -231,7 +231,7 @@ private:
         params.pitch_shift_semi = ctx_.pitch_semi;
         params.reverb_mix       = ctx_.reverb_mix;
         params.chop_interval_ms = chop_ms;
-        params.chop_mode        = kChopModes[juce::jlimit(0, 5, ctx_.chop_mode_idx)];
+        params.chop_mode        = ctx_.chop_mode_idx + 1;   // temporary until 34.5-08 binds the APVTS
         params.vocals_gain      = ctx_.vocals_gain;
         params.drums_gain       = ctx_.drums_gain;
         params.bass_gain        = ctx_.bass_gain;

@@ -426,7 +426,7 @@ private:
         params.other_gain       = ctx_.other_muted  ? 0.0f : ctx_.other_gain;
 
         static const char* kChopModes[] = {"fixed","beat","onset","bar","energy","structural"};
-        params.chop_mode = kChopModes[juce::jlimit(0, 5, ctx_.chop_mode_idx)];
+        params.chop_mode = ctx_.chop_mode_idx + 1;   // temporary until 34.5-08 binds the APVTS
 
         if (!ctx_.presets.empty() && ctx_.selected_preset_idx < (int)ctx_.presets.size()) {
             const auto& preset_params = ctx_.presets[(size_t)ctx_.selected_preset_idx].default_params;

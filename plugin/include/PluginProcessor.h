@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "jobs/JobRunner.h"
 #include "audio/ClipPlayer.h"
+#include "params/ParamLayout.h"
 #include <array>
 #include <functional>
 
@@ -38,6 +39,10 @@ public:
 
     juce::AudioFormatManager&  getFormatManager() { return format_manager_; }
 
+    // Host parameters (plan 34.5-08): one APVTS built from params/ParamSpec.h.
+    juce::AudioProcessorValueTreeState& getValueTreeState() { return params_; }
+    juce::UndoManager&                  getUndoManager()    { return undo_; }
+
     // Background work (analysis, separation, render, mashup). Owned here so it
     // outlives any editor; the destructor cancels and joins it before the
     // format manager goes away.
@@ -67,6 +72,10 @@ public:
 
 private:
     juce::AudioFormatManager format_manager_;
+
+    juce::UndoManager                  undo_;
+    juce::AudioProcessorValueTreeState params_ { *this, &undo_, "AutoRemix",
+                                                 autoremix::params::make_layout() };
 
     // ── Preview / stem playback (plan 34.5-03) ────────────────────────────────
     // Lock-free engine for the audio thread; clips decoded on the job runner;

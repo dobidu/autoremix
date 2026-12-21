@@ -29,7 +29,14 @@ struct RemixParams {
     float drums_gain  = 1.0f;
     float bass_gain   = 1.0f;
     float other_gain  = 1.0f;
-    std::string chop_mode = "fixed";   // "fixed"|"beat"|"onset"|"bar"|"energy"|"structural"
+    // Mute / solo per stem, in vocals, drums, bass, other order (34.5-08).
+    bool  muted[4] = { false, false, false, false };
+    bool  solo[4]  = { false, false, false, false };
+    // Chop (34.5-08): params::ChopMode as int (0 = Off), length in beats, and
+    // the analysed source tempo the beat length is measured against (0 = unknown).
+    int   chop_mode    = 0;
+    float chop_beats   = 2.0f;
+    float detected_bpm = 0.0f;
 };
 
 // --- Processing result ---

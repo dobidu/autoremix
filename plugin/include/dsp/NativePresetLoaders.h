@@ -448,14 +448,21 @@ inline std::vector<Preset> dedup_by_id(std::vector<Preset>&& in)
 // Public loaders
 // ───────────────────────────────────────────────────────────────────────────
 
+/** Built-ins plus the user presets in `user_dir` (tests pass a scratch dir). */
 inline std::vector<NativeRemixPreset>
-load_remix_presets()
+load_remix_presets(const juce::File& user_dir)
 {
     std::vector<NativeRemixPreset>  remix;
     std::vector<NativeMashupPreset> sink;
     detail::load_builtins_from_binary(remix, sink);
-    detail::load_user_dir_remix(user_remix_dir(), remix);
+    detail::load_user_dir_remix(user_dir, remix);
     return detail::dedup_by_id(std::move(remix));
+}
+
+inline std::vector<NativeRemixPreset>
+load_remix_presets()
+{
+    return load_remix_presets(user_remix_dir());
 }
 
 inline std::vector<NativeMashupPreset>

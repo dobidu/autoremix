@@ -1,6 +1,7 @@
 // Job-level sample-rate handling (REVIEW R-10, R-11; plan 34.5-05).
 // Lives in the plugin test target because NativeJobs.h pulls in the model
-// downloader (cpr), which only the plugin's shared code links.
+// downloader (juce::URL, which needs the curl-enabled JUCE build), which only
+// the plugin's shared code links.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>

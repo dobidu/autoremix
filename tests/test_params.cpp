@@ -267,9 +267,15 @@ TEST_CASE("D7: chop modes map onto the existing chop ops", "[params][R-13]")
 
 TEST_CASE("R-13: defaults reproduce each preset; each control changes the render", "[params][R-13][render]")
 {
+#if AUTOREMIX_TEST_TIME_SCALE > 3
+    // ThreadSanitizer: this test runs on one thread and is ~15x slower there;
+    // two engines keep it in time, the full matrix runs in the other builds.
+    const std::vector<std::string> ids = { "chopped_screwed", "phonk" };
+#else
     const std::vector<std::string> ids = {
         "chopped_screwed", "slowed_reverb", "drum_and_bass", "phonk", "jersey_club", "trap_banger_structured"
     };
+#endif
     for (const auto& id : ids) {
         const auto& pr = preset(id);
         INFO("preset " << id);

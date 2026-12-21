@@ -217,6 +217,7 @@ TEST_CASE("Editor: a new instance starts on the first preset; selecting one is o
     CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(before, 1e-4));
 
     // Reopening the editor keeps the host's values and preset.
+    const float other_pitch = ctx.presets[(size_t) other].default_params.pitch_shift_semi;
     ctx.select_preset(other);
     pump(300);
     ed.reset();
@@ -224,7 +225,6 @@ TEST_CASE("Editor: a new instance starts on the first preset; selecting one is o
     pump(300);
     auto& ctx2 = EditorTestAccess::ctx(*dynamic_cast<AutoRemixAudioProcessorEditor*>(ed.get()));
     CHECK(ctx2.selected_preset_idx == other);
-    CHECK_THAT(plain(s, P::id::pitch_semi),
-               WithinAbs(ctx.presets[(size_t) other].default_params.pitch_shift_semi, 1e-4));
+    CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(other_pitch, 1e-4));   // ctx died with the first editor
     ed.reset();
 }

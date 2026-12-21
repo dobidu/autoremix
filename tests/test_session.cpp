@@ -179,11 +179,13 @@ TEST_CASE("R-12: cached stems are found by content hash and separator", "[sessio
     REQUIRE(cache.store("h1", "algorithmic", src, out, {}).wasOk());
     CHECK(out.valid);
     CHECK(out.source_hash == "h1");
+    CHECK_FALSE(out.from_cache);                                  // separated now
     CHECK(juce::File(juce::String(out.vocals.string())).isAChildOf(t.dir.getChildFile("cache")));
 
     auto hit = cache.lookup("h1", "algorithmic");
     REQUIRE(hit.has_value());
     CHECK(hit->valid);
+    CHECK(hit->from_cache);                                       // the UI says so (34.5-09 G)
     CHECK(hit->drums == out.drums);
 
     CHECK_FALSE(cache.lookup("h1", "demucs").has_value());      // other separator

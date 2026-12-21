@@ -110,6 +110,7 @@ public:
         auto p = stems_in(dir);
         p.source_hash  = sha256;
         p.separator_id = separator_id;
+        p.from_cache   = true;
         return p;
     }
 

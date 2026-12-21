@@ -15,6 +15,7 @@ struct StemPaths {
     bool valid = false;
     std::string source_hash;    // SHA-256 of the source file (34.5-09 stem cache)
     std::string separator_id;   // separator that made these stems
+    bool from_cache = false;    // found in the stem cache, not separated now
 };
 
 // --- Remix parameters ---

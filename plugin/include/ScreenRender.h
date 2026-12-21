@@ -448,6 +448,7 @@ private:
                 ctx_.output_path = juce::String(outputPath.string());
                 ctx_.render_is_mashup = false;
                 if (ctx_.session_changed) ctx_.session_changed();
+                if (ctx_.set_status) ctx_.set_status("Remix ready");
                 out_thumb_.setSource(new juce::FileInputSource(juce::File(ctx_.output_path)));
                 state_ = State::Done;
                 preview_mode_ = PreviewMode::None;

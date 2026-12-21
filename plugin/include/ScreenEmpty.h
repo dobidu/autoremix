@@ -83,6 +83,7 @@ public:
         ctx_.render_is_mashup = false;
         ctx_.render_restored  = false;
         if (ctx_.session_changed) ctx_.session_changed();
+        if (ctx_.set_status) ctx_.set_status("Analysing " + f.getFileName() + "...");
         thumbnail_.setSource(new juce::FileInputSource(f));
         // Separation needs the file's tempo and key (remix target BPM, mashup
         // alignment): wait for the analysis before allowing it.
@@ -376,6 +377,7 @@ private:
             ctx_.song_structure = std::move(out.structure);
             ctx_.stamp          = out.stamp;
             if (ctx_.session_changed) ctx_.session_changed();
+            if (ctx_.set_status) ctx_.set_status("Loaded " + juce::File(ctx_.file_path).getFileName());
             loadAndMergeCues();
             updateAnalysisLabel();
             repaint();

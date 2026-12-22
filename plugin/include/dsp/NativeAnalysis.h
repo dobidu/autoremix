@@ -252,6 +252,8 @@ struct Biquad {
 struct TempoEstimate {
     double bpm        = 0.0;   // 0 = unknown
     double confidence = 0.0;   // 0..1
+    double alt_bpm    = 0.0;   // the other octave (½× or 2×) in range, 0 = none (35-02)
+    double alt_score  = 0.0;   // 0..1, its ACF height relative to the chosen period
 };
 
 inline double rms_dbfs(const std::vector<float>& mono)
@@ -1044,28 +1046,10 @@ auto_detect_cues(const SongStructure& s)
     return cues;
 }
 
-// Complete entry point — all SongStructure fields populated.
-inline SongStructure
-analyze_structure(const juce::AudioBuffer<float>& audio, double sr)
-{
-    SongStructure s;
-    if (audio.getNumSamples() == 0 || sr <= 0.0) return s;
-
-    s.duration_seconds       = audio.getNumSamples() / sr;
-    s.bpm                    = detect_bpm(audio, sr);
-    s.key                    = detect_key(audio, sr);
-    s.beat_times             = detect_beats(audio, sr);
-    s.bar_times              = detect_bars(audio, sr, 4);
-    s.phrase_times           = phrase_times(s.bar_times, 4);
-    s.num_bars               = (int) s.bar_times.size();
-    s.energy_per_bar         = energy_per_bar(audio, sr, s.bar_times);
-    s.energy_peaks           = energy_peaks(s.energy_per_bar, 4);
-    s.brightness_per_bar     = spectral_centroid_per_bar(audio, sr, s.bar_times);
-    s.vocal_presence_per_bar = vocal_presence_per_bar(audio, sr, s.bar_times);
-    s.section_boundaries     = section_boundaries(s.energy_per_bar,
-                                                   s.brightness_per_bar, 4);
-    s.cue_points             = auto_detect_cues(s);
-    return s;
-}
+// analyze_structure (all SongStructure fields) lives in NativeRhythm.h,
+// included at the end of this file.
 
 } // namespace autoremix::dsp::analysis
+
+// Rhythm (35-02) and analyze_structure, which builds on it.
+#include "dsp/NativeRhythm.h"

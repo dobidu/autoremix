@@ -354,4 +354,168 @@ inline double tone_power(const juce::AudioBuffer<float>& buf, double sr, double 
     return p / ((double) len * (double) len);
 }
 
+
+// ── Rhythm test signals (plan 35-02) ────────────────────────────────────────
+
+/** A rhythm test signal with its ground truth, and the parts as stems. */
+struct BeatSignal {
+    juce::AudioBuffer<float> mix, drums, bass, other;
+    std::vector<double> beats;       // true beat times (s)
+    std::vector<double> downbeats;   // true bar starts (s)
+};
+
+namespace detail {
+
+inline uint32_t lcg(uint32_t& state)
+{
+    state = state * 1664525u + 1013904223u;
+    return state;
+}
+
+inline void add_kick(juce::AudioBuffer<float>& b, int at, double sr, float amp = 0.8f)
+{
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const int len = (int) (0.150 * sr);
+    for (int i = 0; i < len && at + i < b.getNumSamples(); ++i) {
+        const double t = (double) i / sr;
+        const float v = (float) (amp * std::exp(-t * 25.0) * std::sin(twoPi * 55.0 * t));
+        for (int c = 0; c < b.getNumChannels(); ++c) b.addSample(c, at + i, v);
+    }
+}
+
+/** Noise burst; `bright` = high-passed (hat), else full band (snare / rim). */
+inline void add_noise(juce::AudioBuffer<float>& b, int at, double sr, float amp, double decay_s,
+                      bool bright, uint32_t& state)
+{
+    const int len = (int) (decay_s * 5.0 * sr);
+    float prev = 0.0f;
+    for (int i = 0; i < len && at + i < b.getNumSamples(); ++i) {
+        const float w = (float) (((double) (lcg(state) >> 8) / (double) (1u << 24)) * 2.0 - 1.0);
+        const float x = bright ? w - prev : w;
+        prev = w;
+        const float v = amp * std::exp(-(float) i / (float) (decay_s * sr)) * x;
+        for (int c = 0; c < b.getNumChannels(); ++c) b.addSample(c, at + i, v);
+    }
+}
+
+/** Notes (MIDI) with 3 harmonics from `at` for `len` samples, 10 ms attack,
+ *  exponential decay with time constant `decay_s` (0 = sustained). */
+inline void add_notes(juce::AudioBuffer<float>& b, int at, int len, double sr,
+                      const std::vector<int>& notes, float amp, double decay_s)
+{
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const int attack = (int) (0.010 * sr);
+    const double scale = (double) amp / (double) (notes.size() * 1.75);
+    for (int i = 0; i < len && at + i < b.getNumSamples(); ++i) {
+        const double t = (double) i / sr;
+        double env = i < attack ? (double) i / attack : 1.0;
+        if (decay_s > 0.0) env *= std::exp(-t / decay_s);
+        const int rel = len - i;                                  // 5 ms release, no click
+        if (rel < (int) (0.005 * sr)) env *= (double) rel / (0.005 * sr);
+        double v = 0.0;
+        for (int n : notes) {
+            const double f = 440.0 * std::pow(2.0, (n - 69) / 12.0);
+            v += std::sin(twoPi * f * t) + 0.5 * std::sin(twoPi * 2 * f * t)
+               + 0.25 * std::sin(twoPi * 3 * f * t);
+        }
+        for (int c = 0; c < b.getNumChannels(); ++c) b.addSample(c, at + i, (float) (v * scale * env));
+    }
+}
+
+inline void finish(BeatSignal& s)
+{
+    s.mix.makeCopyOf(s.drums);
+    for (int c = 0; c < s.mix.getNumChannels(); ++c) {
+        s.mix.addFrom(c, 0, s.bass, c, 0, s.mix.getNumSamples());
+        s.mix.addFrom(c, 0, s.other, c, 0, s.mix.getNumSamples());
+    }
+}
+
+inline void alloc(BeatSignal& s, int total)
+{
+    for (auto* b : { &s.drums, &s.bass, &s.other }) { b->setSize(2, total); b->clear(); }
+}
+
+} // namespace detail
+
+/** Drums whose tempo moves linearly from bpm0 to bpm1 over `seconds`: kick on
+ *  even beats, snare on odd beats, hat on every beat. Beat k sits where the
+ *  integrated tempo reaches k beats (first beat at 0.2 s). */
+inline BeatSignal tempo_ramp(double bpm0, double bpm1, double seconds, double sr)
+{
+    BeatSignal s;
+    const int total = (int) std::llround(seconds * sr);
+    detail::alloc(s, total);
+    const double T = seconds, t0 = 0.2;
+    const double a = (bpm1 - bpm0) / (2.0 * T * 60.0), b = bpm0 / 60.0;   // beats(t) = a t² + b t
+    uint32_t st = 0x2468ACEu;
+    for (int k = 0;; ++k) {
+        const double t = a != 0.0 ? (-b + std::sqrt(b * b + 4.0 * a * k)) / (2.0 * a) : k / b;
+        const double at_s = t0 + t;
+        if (at_s >= seconds - 0.3) break;
+        const int at = (int) std::llround(at_s * sr);
+        s.beats.push_back((double) at / sr);
+        if (k % 4 == 0) s.downbeats.push_back((double) at / sr);
+        if (k % 2 == 0) detail::add_kick(s.drums, at, sr);
+        else            detail::add_noise(s.drums, at, sr, 0.45f, 0.025, false, st);
+        detail::add_noise(s.drums, at, sr, 0.12f, 0.006, true, st);
+    }
+    detail::finish(s);
+    return s;
+}
+
+/** Options for bar_pattern. */
+struct BarSpec {
+    double bpm            = 120.0;
+    int    beats_per_bar  = 4;
+    int    pickup_beats   = 0;       // the audio starts this many beats before bar 1
+    double seconds        = 30.0;
+    bool   kick_every_beat = true;   // else kick on beat 1 only, rim on the others
+    bool   bass_on_one    = true;    // a new bass note on every beat 1
+    bool   chord_on_one   = true;    // a new chord on every beat 1
+    bool   pads_mid_bar   = false;   // loud pad chords changing in the middle of the bar
+};
+
+/** Bars of drums, bass and chords with a known downbeat (first beat at 0.2 s).
+ *  Chords cycle Am F C G; pads cycle chords far from them. */
+inline BeatSignal bar_pattern(const BarSpec& spec, double sr)
+{
+    BeatSignal s;
+    const int total = (int) std::llround(spec.seconds * sr);
+    detail::alloc(s, total);
+    const int m = spec.beats_per_bar;
+    const double period = 60.0 / spec.bpm;
+    const int bar_len = (int) std::llround(m * period * sr);
+    uint32_t st = 0x13579BDu;
+    static const std::vector<std::vector<int>> chords = { { 57, 60, 64 }, { 53, 57, 60 },
+                                                          { 60, 64, 67 }, { 55, 59, 62 } };
+    static const std::vector<std::vector<int>> pads   = { { 63, 66, 70 }, { 61, 65, 68 },
+                                                          { 66, 70, 73 }, { 68, 71, 75 } };
+    static const std::vector<int> bass_notes = { 33, 29, 36, 31 };   // A1 F1 C2 G1
+    const int first = (m - spec.pickup_beats % m) % m;              // bar position of the first beat
+    int bar = 0;
+    for (int k = 0;; ++k) {
+        const double t = 0.2 + k * period;
+        if (t >= spec.seconds - 0.3) break;
+        const int at = (int) std::llround(t * sr);
+        const int pos = (first + k) % m;
+        s.beats.push_back((double) at / sr);
+        if (pos == 0) {
+            s.downbeats.push_back((double) at / sr);
+            if (spec.bass_on_one)
+                detail::add_notes(s.bass, at, bar_len, sr, { bass_notes[(size_t) (bar % 4)] }, 0.5f, 0.6);
+            if (spec.chord_on_one)
+                detail::add_notes(s.other, at, bar_len, sr, chords[(size_t) (bar % 4)], 0.25f, 0.0);
+            ++bar;
+        }
+        if (spec.pads_mid_bar && pos == m / 2)
+            detail::add_notes(s.other, at, bar_len, sr, pads[(size_t) ((k / m) % 4)], 0.9f, 0.0);
+        if (spec.kick_every_beat || pos == 0) detail::add_kick(s.drums, at, sr);
+        else detail::add_noise(s.drums, at, sr, 0.3f, 0.020, false, st);
+        detail::add_noise(s.drums, at, sr, 0.10f, 0.006, true, st);
+    }
+    detail::finish(s);
+    return s;
+}
+
 } // namespace autoremix::test

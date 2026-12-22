@@ -231,6 +231,16 @@ inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const 
     return out;
 }
 
+/** Stage 2 (35-02): after separation, refines the cached stage-1 analysis of
+ *  `stems.source_hash` from the drums and bass stems and stores it. Returns the
+ *  refined analysis, or null when there is nothing to refine. STUB. */
+inline std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis>
+refine_cached_analysis(juce::AudioFormatManager& /*fmt*/, const autoremix::StemPaths& /*stems*/,
+                       const CancelToken& /*cancel*/, autoremix::session::AnalysisCache /*cache*/ = {})
+{
+    return nullptr;
+}
+
 // ── Separation ──────────────────────────────────────────────────────────────
 
 /** The ML separation step: takes 44.1 kHz audio, returns stems at 44.1 kHz.

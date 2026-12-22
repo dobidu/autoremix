@@ -12,6 +12,7 @@
 #include "jobs/NativeJobs.h"
 
 #include "SignalFactory.h"
+#include "TestFiles.h"
 #include "TestHelpers.h"
 
 using namespace autoremix::test;
@@ -310,4 +311,55 @@ TEST_CASE("AN-01: a restored session gets its analysis back from the cache", "[s
     CHECK(ctx.detected_bpm == 128.0f);                     // as the session saved it
 
     cache.file_for(s.a.stamp.sha256).deleteFile();
+}
+
+TEST_CASE("AN-03: after separation the cached analysis is refined from the stems", "[session][AN-03][stage2]")
+{
+    Scratch t("stage2");
+    autoremix::session::AnalysisCache cache(t.dir.getChildFile("cache"));
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto token = std::make_shared<std::atomic<bool>>(false);
+    const double sr = 44100.0;
+
+    BarSpec spec;
+    spec.pickup_beats = 2;
+    spec.chord_on_one = false;
+    spec.pads_mid_bar = true;
+    spec.seconds = 20.0;
+    const auto sig = bar_pattern(spec, sr);
+    const auto src = t.dir.getChildFile("song.wav");
+    REQUIRE(autoremix::test::write_wav(src, sig.mix, sr));
+
+    const auto first = autoremix::jobs::analyze_track_cached(fmt, src.getFullPathName(), token, cache);
+    REQUIRE(first.analysis != nullptr);
+    REQUIRE(first.analysis->stage == 1);
+
+    autoremix::StemPaths stems;
+    const auto dir = t.dir.getChildFile("stems");
+    dir.createDirectory();
+    auto put = [&](const char* name, const juce::AudioBuffer<float>& b) {
+        const auto f = dir.getChildFile(juce::String(name) + ".wav");
+        REQUIRE(autoremix::test::write_wav(f, b, sr));
+        return std::filesystem::path(f.getFullPathName().toStdString());
+    };
+    juce::AudioBuffer<float> none(2, sig.mix.getNumSamples());
+    none.clear();
+    stems.vocals = put("vocals", none);
+    stems.drums  = put("drums", sig.drums);
+    stems.bass   = put("bass", sig.bass);
+    stems.other  = put("other", sig.other);
+    stems.valid  = true;
+    stems.source_hash  = first.stamp.sha256;
+    stems.separator_id = "algorithmic";
+
+    const auto refined = autoremix::jobs::refine_cached_analysis(fmt, stems, token, cache);
+    REQUIRE(refined != nullptr);
+    CHECK(refined->stage == 2);
+    REQUIRE_FALSE(refined->structure.bar_times.empty());
+    CHECK(std::abs(refined->structure.bar_times[0] - sig.downbeats[0]) <= 0.030);
+
+    const auto again = cache.lookup(first.stamp.sha256);
+    REQUIRE(again.has_value());
+    CHECK(again->stage == 2);
 }

@@ -34,6 +34,11 @@ struct TrackAnalysis {
 
     double tempo_bpm        = 0.0;      // 0 = unknown
     double tempo_confidence = 0.0;
+    double tempo_alt_bpm    = 0.0;      // other octave, 0 = none
+    double tempo_alt_score  = 0.0;
+    int    beats_per_bar    = 4;        // meter (3 or 4)
+    double meter_confidence = 0.0;
+    double downbeat_confidence = 0.0;
     std::string key;                    // "" = unknown
     double key_confidence   = 0.0;
 
@@ -72,6 +77,13 @@ inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double s
     if (stop()) return a;
     a.structure = analyze_structure(mono, sr);
     return a;
+}
+
+/** Stage 2 (35-02): refines downbeat and bars from the drums and bass stems
+ *  (buffers at `sr`, same timeline as the mix). STUB. */
+inline void refine_with_stems(TrackAnalysis& /*a*/, const juce::AudioBuffer<float>& /*drums*/,
+                              const juce::AudioBuffer<float>& /*bass*/, double /*sr*/)
+{
 }
 
 inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }

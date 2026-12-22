@@ -229,7 +229,7 @@ TEST_CASE("AN-03: the track analysis carries meter and downbeat; stage 2 refines
     CHECK(a.stage == 1);
     CHECK(a.beats_per_bar == 4);
 
-    an::refine_with_stems(a, sig.drums, sig.bass, sr);
+    an::refine_with_stems(a, sig.mix, sig.drums, sig.bass, sr);
     CHECK(a.stage == 2);
     REQUIRE_FALSE(a.structure.bar_times.empty());
     CHECK(std::abs(a.structure.bar_times[0] - sig.downbeats[0]) <= 0.030);

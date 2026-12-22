@@ -70,6 +70,8 @@ private:
     void restoreSession();
     void applyRestore(autoremix::session::Session s);
     void restoreAnalysis(const autoremix::session::Session& s);
+    void applyRefinedAnalysis(std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis> a,
+                              const std::string& hash);
     void loadAsNewFile(const juce::String& path, const juce::String& why);
     void showRelink(const autoremix::session::Session& s);
     void locateMissing(autoremix::session::Session s);

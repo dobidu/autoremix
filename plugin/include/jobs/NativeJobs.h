@@ -233,12 +233,40 @@ inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const 
 
 /** Stage 2 (35-02): after separation, refines the cached stage-1 analysis of
  *  `stems.source_hash` from the drums and bass stems and stores it. Returns the
- *  refined analysis, or null when there is nothing to refine. STUB. */
+ *  refined analysis (or the cached one if it is already stage 2), or null when
+ *  there is nothing to refine (no hash, no cached analysis, unreadable stems). */
 inline std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis>
-refine_cached_analysis(juce::AudioFormatManager& /*fmt*/, const autoremix::StemPaths& /*stems*/,
-                       const CancelToken& /*cancel*/, autoremix::session::AnalysisCache /*cache*/ = {})
+refine_cached_analysis(juce::AudioFormatManager& fmt, const autoremix::StemPaths& stems,
+                       const CancelToken& cancel, autoremix::session::AnalysisCache cache = {})
 {
-    return nullptr;
+    namespace an = autoremix::dsp::analysis;
+    if (!stems.valid || stems.source_hash.empty()) return nullptr;
+    auto a = cache.lookup(stems.source_hash);
+    if (!a) return nullptr;
+    if (a->stage >= 2) return std::make_shared<const an::TrackAnalysis>(std::move(*a));
+
+    auto load = [&fmt](const std::filesystem::path& p) { return io::load_audio(fmt, juce::File(p.string())); };
+    auto [drums, sr] = load(stems.drums);
+    if (is_cancelled(cancel)) return nullptr;
+    auto [bass, sr_b] = load(stems.bass);
+    auto [vocals, sr_v] = load(stems.vocals);
+    auto [other, sr_o] = load(stems.other);
+    if (is_cancelled(cancel) || sr <= 0.0 || sr_b != sr || sr_v != sr || sr_o != sr) return nullptr;
+    const int n = drums.getNumSamples();
+    if (n == 0 || bass.getNumSamples() != n || vocals.getNumSamples() != n || other.getNumSamples() != n)
+        return nullptr;
+
+    juce::AudioBuffer<float> mix(drums);
+    for (int c = 0; c < mix.getNumChannels(); ++c) {
+        mix.addFrom(c, 0, bass, c, 0, n);
+        mix.addFrom(c, 0, vocals, c, 0, n);
+        mix.addFrom(c, 0, other, c, 0, n);
+    }
+    an::refine_with_stems(*a, mix, drums, bass, sr);
+    if (is_cancelled(cancel)) return nullptr;
+    const auto r = cache.store(stems.source_hash, *a);
+    if (r.failed()) juce::Logger::writeToLog("AutoRemix: analysis cache: " + r.getErrorMessage());
+    return std::make_shared<const an::TrackAnalysis>(std::move(*a));
 }
 
 // ── Separation ──────────────────────────────────────────────────────────────

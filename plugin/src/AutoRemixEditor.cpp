@@ -606,6 +606,22 @@ void AutoRemixAudioProcessorEditor::applyRestore(autoremix::session::Session s)
 // The analysis is not part of the session: it comes back from the analysis
 // cache by content hash, or is computed again in the background (35-01).
 // Tempo and key stay as the session saved them.
+// A stage-2 analysis lands (message thread): it belongs to track A or B by hash.
+void AutoRemixAudioProcessorEditor::applyRefinedAnalysis(
+    std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis> a, const std::string& hash)
+{
+    if (!a || hash.empty()) return;
+    if (hash == ctx_.stamp_b.sha256 && hash != ctx_.stamp.sha256) {
+        ctx_.analysis_b = std::move(a);
+        return;
+    }
+    if (hash != ctx_.stamp.sha256) return;                     // another file took over
+    ctx_.analysis       = a;
+    ctx_.song_structure = a->structure;
+    ScreenEmpty::mergeCues(ctx_);
+    if (screen_) screen_->repaint();
+}
+
 void AutoRemixAudioProcessorEditor::restoreAnalysis(const autoremix::session::Session& s)
 {
     ctx_.analysis   = {};
@@ -778,10 +794,20 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
         case ScreenId::Separating: {
             auto* s = new ScreenSeparating(
                 ctx_,
-                [fmt = &audioProcessor.getFormatManager(), ev = makeJobEvents()]
+                [this, fmt = &audioProcessor.getFormatManager(), ev = makeJobEvents(),
+                 alive = autoremix::jobs::Receiver(alive_)]
                 (const std::filesystem::path& in, const std::filesystem::path& out,
                  const std::string& sep_id, const autoremix::jobs::CancelToken& token) {
-                    return autoremix::jobs::separate_cached(*fmt, in, out, sep_id, token, ev);
+                    auto stems = autoremix::jobs::separate_cached(*fmt, in, out, sep_id, token, ev);
+                    // Stage 2 (35-02): refine the analysis from the drums and bass stems.
+                    if (stems.valid && !autoremix::jobs::is_cancelled(token)) {
+                        ev.say("Refining beats and bars from the stems...");
+                        if (auto a = autoremix::jobs::refine_cached_analysis(*fmt, stems, token))
+                            autoremix::jobs::post_guarded(alive, [this, a, hash = stems.source_hash] {
+                                applyRefinedAnalysis(a, hash);
+                            });
+                    }
+                    return stems;
                 }
             );
             newScreen.reset(s);

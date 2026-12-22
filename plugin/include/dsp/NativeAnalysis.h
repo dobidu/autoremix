@@ -361,6 +361,23 @@ inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, doubl
     }
 
     out.bpm = 60.0 * fps / period;
+
+    // The other octave (35-02, AN-02): half tempo if it is in range, else
+    // double tempo; its ACF height relative to the chosen period's.
+    auto r_at = [&](double l) {
+        if (l < 1.0 || l + 1.0 > (double) acfLen) return -1.0;
+        const int i = (int) std::floor(l);
+        const double f = l - i;
+        return r[(size_t) i] * (1.0 - f) + r[(size_t) (i + 1)] * f;
+    };
+    const double minBpm = 60.0 * fps / (double) maxLag, maxBpm = 60.0 * fps / (double) minLag;
+    if (out.bpm / 2.0 >= minBpm && r_at(period * 2.0) >= 0.0) {
+        out.alt_bpm   = out.bpm / 2.0;
+        out.alt_score = std::clamp(r_at(period * 2.0) / rho, 0.0, 1.0);
+    } else if (out.bpm * 2.0 <= maxBpm) {
+        out.alt_bpm   = out.bpm * 2.0;
+        out.alt_score = std::clamp(std::max(r_at(period / 2.0), 0.0) / rho, 0.0, 1.0);
+    }
     return out;
 }
 
@@ -373,58 +390,101 @@ inline double detect_bpm(const juce::AudioBuffer<float>& audio, double sr)
     return t.confidence > 0.0 && t.bpm > 0.0 ? t.bpm : 120.0;
 }
 
-// Beat grid (R-21): beats are placed at phase + k·period in seconds (double),
-// then snapped to the envelope peak within ±50 ms with sub-frame refinement.
-// Whole-frame strides are never accumulated, so the grid does not drift.
+// Beat tracking (35-02, AN-07): dynamic programming over the onset envelope
+// (Ellis 2007, own code). Each frame's score is its onset strength plus the
+// best earlier beat's score minus tightness · log²(interval / period), so the
+// beats follow a drifting tempo instead of a fixed grid (R-21 kept the grid
+// drift-free; this one also follows the music). Each beat is then moved to the
+// envelope peak within ±50 ms, with sub-frame refinement.
+inline constexpr double kBeatTightness = 100.0;
+
 inline std::vector<double>
-detect_beats(const juce::AudioBuffer<float>& audio, double sr)
+track_beats(const juce::AudioBuffer<float>& audio, double sr, double bpm)
 {
     auto mono = to_mono(audio);
     const int N = (int) mono.size();
-    if (N < kFftSize * 4) return {0.0};
+    if (N < kFftSize * 4 || bpm <= 0.0) return {0.0};
 
     const auto env = tempo_envelope(mono, 0.0f);                  // linear: stable onset timing
-    if (env.size() < 8) return {0.0};
     const int F = (int) env.size();
+    if (F < 8) return {0.0};
 
-    const double bpm    = detect_bpm(audio, sr);
-    const double fps    = sr / (double) kHop;
-    const double period = 60.0 / bpm * fps;                        // frames, fractional
-    // The linear flux of frame f peaks for an onset near the window centre,
-    // i.e. at sample f·hop + fftSize/2 (measured on click and drum tests:
-    // error ≤ 8 ms over 60 s).
-    const double offsetSec = (double) (kFftSize / 2) / sr;
+    // Unit-variance envelope: the transition cost is on the same scale.
+    double var = 0.0;
+    for (float v : env) var += (double) v * v;
+    const double sd = std::sqrt(var / F);
+    if (sd <= 1e-12) return {0.0};
+    std::vector<double> local((size_t) F);
+    for (int i = 0; i < F; ++i) local[(size_t) i] = env[(size_t) i] / sd;
 
-    // Phase: the offset in [0, period) whose comb sum over the envelope is largest.
-    double bestPhase = 0.0, bestSum = -1e300;
-    const int steps = std::max(1, (int) std::ceil(period));
-    for (int s = 0; s < steps; ++s) {
-        const double ph = (double) s;
-        double sum = 0.0;
-        for (double t = ph; t < (double) F; t += period)
-            sum += (double) env[(size_t) std::lround(std::min(t, (double) (F - 1)))];
-        if (sum > bestSum) { bestSum = sum; bestPhase = ph; }
+    const double fps = sr / (double) kHop;
+    const double tau = 60.0 / bpm * fps;                           // frames per beat
+    const int lo = std::max(1, (int) std::round(tau / 2.0));
+    const int hi = std::max(lo + 1, (int) std::round(tau * 2.0));
+
+    std::vector<double> score((size_t) F);
+    std::vector<int>    back((size_t) F, -1);
+    for (int t = 0; t < F; ++t) {
+        double best = -1e300;
+        int    arg  = -1;
+        for (int d = lo; d <= hi && t - d >= 0; ++d) {
+            const double lr = std::log((double) d / tau);
+            const double c  = score[(size_t) (t - d)] - kBeatTightness * lr * lr;
+            if (c > best) { best = c; arg = t - d; }
+        }
+        score[(size_t) t] = local[(size_t) t] + (arg >= 0 ? std::max(best, 0.0) : 0.0);
+        back[(size_t) t]  = arg >= 0 && best > 0.0 ? arg : -1;
     }
 
+    // Last beat: best score within the final beat period.
+    int last = F - 1;
+    for (int t = std::max(0, F - (int) std::ceil(tau)); t < F; ++t)
+        if (score[(size_t) t] > score[(size_t) last]) last = t;
+    std::vector<int> frames;
+    for (int t = last; t >= 0; t = back[(size_t) t]) frames.push_back(t);
+    std::reverse(frames.begin(), frames.end());
+
+    // Drop weak beats at either end (silence before or after the music).
+    double med = 0.0;
+    {
+        std::vector<double> v;
+        for (int f : frames) v.push_back(local[(size_t) f]);
+        if (!v.empty()) {
+            std::nth_element(v.begin(), v.begin() + (long) v.size() / 2, v.end());
+            med = v[v.size() / 2];
+        }
+    }
+    const double floor_ = 0.1 * std::max(med, 0.0);
+    while (frames.size() > 1 && local[(size_t) frames.front()] < floor_) frames.erase(frames.begin());
+    while (frames.size() > 1 && local[(size_t) frames.back()] < floor_) frames.pop_back();
+
+    // The linear flux of frame f peaks for an onset near the window centre,
+    // i.e. at sample f·hop + fftSize/2 (measured: ≤ 8 ms over 60 s, R-21).
+    const double offsetSec = (double) (kFftSize / 2) / sr;
     std::vector<double> envd(env.begin(), env.end());
     const int snap = std::max(1, (int) std::round(0.05 * fps));
     std::vector<double> beats;
-    for (int64_t k = 0;; ++k) {
-        const double pred = bestPhase + (double) k * period;
-        if (pred > (double) (F - 1)) break;
-        const int c  = (int) std::lround(pred);
-        const int lo = std::max(1, c - snap), hi = std::min(F - 2, c + snap);
-        int bi = std::clamp(c, 0, F - 1);
-        for (int j = lo; j <= hi; ++j)
+    for (int c : frames) {
+        const int a = std::max(1, c - snap), b = std::min(F - 2, c + snap);
+        int bi = c;
+        for (int j = a; j <= b; ++j)
             if (envd[(size_t) j] > envd[(size_t) bi]) bi = j;
         const bool isPeak = bi > 0 && bi < F - 1 && envd[(size_t) bi] > 0.0
                          && envd[(size_t) bi] >= envd[(size_t) (bi - 1)]
                          && envd[(size_t) bi] >= envd[(size_t) (bi + 1)];
-        const double frame = isPeak ? parabolic_peak(envd, bi) : pred;
-        beats.push_back(std::max(0.0, frame * (double) kHop / sr + offsetSec));
+        const double frame = isPeak ? parabolic_peak(envd, bi) : (double) c;
+        const double t = std::max(0.0, frame * (double) kHop / sr + offsetSec);
+        if (beats.empty() || t > beats.back() + 0.25 * tau / fps) beats.push_back(t);
     }
     if (beats.empty()) beats.push_back(0.0);
     return beats;
+}
+
+/** Beats for the engines: the tracker at the detected tempo (120 BPM when unknown). */
+inline std::vector<double>
+detect_beats(const juce::AudioBuffer<float>& audio, double sr)
+{
+    return track_beats(audio, sr, detect_bpm(audio, sr));
 }
 
 inline std::vector<double>

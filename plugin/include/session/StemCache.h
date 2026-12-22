@@ -80,8 +80,12 @@ class StemCache {
 public:
     static constexpr int64_t kDefaultCap = 2LL * 1024 * 1024 * 1024;   // 2 GB
 
+    /** <appdata>/autoremix/cache, or the absolute path in AUTOREMIX_CACHE_DIR
+     *  (the tests use it to keep the user's cache clean). */
     static juce::File default_root()
     {
+        const auto env = juce::SystemStats::getEnvironmentVariable("AUTOREMIX_CACHE_DIR", {});
+        if (env.isNotEmpty() && juce::File::isAbsolutePath(env)) return juce::File(env);
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                    .getChildFile("autoremix").getChildFile("cache");
     }

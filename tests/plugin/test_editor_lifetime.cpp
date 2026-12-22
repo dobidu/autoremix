@@ -68,6 +68,22 @@ juce::Button* find_button(juce::Component& root, const juce::String& text)
     return nullptr;
 }
 
+/** Adapts a FileAnalysis-returning fake to ScreenEmpty's cached-analysis hook. */
+template <typename F>
+ScreenEmpty::AnalyzeFn fake_analysis(F f)
+{
+    return [f](const juce::String& path, const autoremix::jobs::CancelToken&) {
+        const autoremix::FileAnalysis fa = f(path);
+        autoremix::jobs::CachedAnalysis out;
+        auto a = std::make_shared<autoremix::dsp::analysis::TrackAnalysis>();
+        a->duration_sec = 1.0;
+        a->tempo_bpm    = fa.bpm;
+        a->key          = fa.key;
+        out.analysis = std::move(a);
+        return out;
+    };
+}
+
 } // namespace
 
 TEST_CASE("R-01: editor status callback after editor deletion", "[editor][lifetime][R-01]")
@@ -142,7 +158,7 @@ TEST_CASE("R-04: a newer file's analysis is not overwritten by an older one",
     ScreenContext ctx;
     ctx.jobs = &runner;
     // Deterministic analysis: the first file takes longer than the second.
-    ScreenEmpty::AnalyzeFn analyze = [slow](const juce::String& path) {
+    ScreenEmpty::AnalyzeFn analyze = fake_analysis([slow](const juce::String& path) {
         autoremix::FileAnalysis fa;
         if (juce::File(path) == slow) {
             std::this_thread::sleep_for(std::chrono::milliseconds(3000));
@@ -152,7 +168,7 @@ TEST_CASE("R-04: a newer file's analysis is not overwritten by an older one",
         }
         fa.key = "C";
         return fa;
-    };
+    });
     ScreenEmpty screen(ctx, analyze, [] {});
     screen.setSize(960, 520);
 
@@ -210,13 +226,13 @@ TEST_CASE("Prepare Stems stays disabled until the file's analysis lands",
     ScreenContext ctx;
     ctx.jobs = &runner;
     std::atomic<bool> release { false };
-    ScreenEmpty::AnalyzeFn analyze = [&release](const juce::String&) {
+    ScreenEmpty::AnalyzeFn analyze = fake_analysis([&release](const juce::String&) {
         while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         autoremix::FileAnalysis fa;
         fa.bpm = 100.0f;
         fa.key = "Am";
         return fa;
-    };
+    });
     ScreenEmpty screen(ctx, analyze, [] {});
     screen.setSize(960, 520);
     auto* prepare = find_button(screen, "Prepare Stems >");
@@ -244,7 +260,7 @@ TEST_CASE("Only the newest file's analysis enables Prepare Stems",
     ScreenContext ctx;
     ctx.jobs = &runner;
     std::atomic<bool> release_second { false };
-    ScreenEmpty::AnalyzeFn analyze = [&](const juce::String& path) {
+    ScreenEmpty::AnalyzeFn analyze = fake_analysis([&](const juce::String& path) {
         autoremix::FileAnalysis fa;
         if (juce::File(path) == second) {
             while (!release_second.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -254,7 +270,7 @@ TEST_CASE("Only the newest file's analysis enables Prepare Stems",
         }
         fa.key = "C";
         return fa;
-    };
+    });
     ScreenEmpty screen(ctx, analyze, [] {});
     screen.setSize(960, 520);
     auto* prepare = find_button(screen, "Prepare Stems >");
@@ -282,12 +298,12 @@ TEST_CASE("An unknown tempo still enables Prepare Stems and is not re-analysed o
     ScreenContext ctx;
     ctx.jobs = &runner;
     std::atomic<int> calls { 0 };
-    ScreenEmpty::AnalyzeFn analyze = [&calls](const juce::String&) {
+    ScreenEmpty::AnalyzeFn analyze = fake_analysis([&calls](const juce::String&) {
         ++calls;
         autoremix::FileAnalysis fa;             // bpm 0, key "": unknown
         fa.loaded = true;
         return fa;
-    };
+    });
     ScreenEmpty screen(ctx, analyze, [] {});
     screen.setSize(960, 520);
     auto* prepare = find_button(screen, "Prepare Stems >");

@@ -1,0 +1,193 @@
+#pragma once
+// TrackAnalysis — one analysis result for every consumer (plan 35-01, D9).
+//
+// Stage 1 is computed from the mix when a file loads; stage 2 (plans 35-02..04)
+// refines it from the stems. Every estimated value carries a confidence
+// (0 = unknown). Engines and the cue overlay read the SongStructure view
+// (to_song_structure), the UI reads FileAnalysis (to_file_analysis).
+// Saved as JSON in the analysis cache (session/AnalysisCache.h).
+
+#include "PluginTypes.h"
+#include "dsp/NativeAnalysis.h"
+#include "dsp/NativeLoudness.h"
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace autoremix::dsp::analysis {
+
+/** Bump when the analysis changes: cached results of another version are
+ *  ignored and computed again. */
+inline constexpr int kAnalysisVersion = 1;
+
+struct TrackAnalysis {
+    int    analysis_version = kAnalysisVersion;
+    int    stage            = 1;        // 1 = mix, 2 = refined from stems
+    double duration_sec     = 0.0;
+    double sample_rate      = 0.0;
+
+    double tempo_bpm        = 0.0;      // 0 = unknown
+    double tempo_confidence = 0.0;
+    std::string key;                    // "" = unknown
+    double key_confidence   = 0.0;
+
+    loudness::Loudness loudness;
+
+    SongStructure structure;            // beats, bars, phrases, per-bar curves, sections, cues
+
+    bool valid() const { return duration_sec > 0.0; }
+};
+
+/** Stage-1 analysis of a decoded mix (any channel count; ≤ 2 used for loudness). */
+inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double sr,
+                                 const std::function<bool()>& cancelled = {})
+{
+    TrackAnalysis a;
+    const int n = audio.getNumSamples();
+    if (n == 0 || sr <= 0.0) return a;
+    auto stop = [&] { return cancelled && cancelled(); };
+
+    juce::AudioBuffer<float> mono(1, n);
+    mono.clear();
+    for (int c = 0; c < audio.getNumChannels(); ++c)
+        mono.addFrom(0, 0, audio, c, 0, n, 1.0f / (float) audio.getNumChannels());
+
+    a.duration_sec = n / sr;
+    a.sample_rate  = sr;
+    const auto tempo = estimate_tempo(mono, sr);
+    a.tempo_bpm        = tempo.bpm;
+    a.tempo_confidence = tempo.confidence;
+    if (stop()) return a;
+    const auto key = estimate_key(mono, sr);
+    a.key            = key.key;
+    a.key_confidence = key.confidence;
+    if (stop()) return a;
+    a.loudness = loudness::measure(audio, sr);
+    if (stop()) return a;
+    a.structure = analyze_structure(mono, sr);
+    return a;
+}
+
+inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }
+
+inline autoremix::FileAnalysis to_file_analysis(const TrackAnalysis& a)
+{
+    autoremix::FileAnalysis fa;
+    if (!a.valid()) return fa;
+    fa.bpm            = (float) a.tempo_bpm;
+    fa.bpm_confidence = (float) a.tempo_confidence;
+    fa.key            = a.key;
+    fa.key_confidence = (float) a.key_confidence;
+    fa.lufs           = (float) a.loudness.integrated_lufs;
+    fa.duration_sec   = (float) a.duration_sec;
+    fa.loaded         = true;
+    return fa;
+}
+
+// ── JSON ────────────────────────────────────────────────────────────────────
+// NaN has no JSON form: written as null, read back as NaN.
+
+namespace json_detail {
+
+inline nlohmann::json num(double v) { return std::isfinite(v) ? nlohmann::json(v) : nlohmann::json(nullptr); }
+inline double num(const nlohmann::json& j, const char* k)
+{
+    if (!j.contains(k) || j[k].is_null()) return loudness::kNaN;
+    return j[k].get<double>();
+}
+template <typename T> std::vector<T> vec(const nlohmann::json& j, const char* k)
+{
+    if (!j.contains(k) || !j[k].is_array()) return {};
+    return j[k].get<std::vector<T>>();
+}
+
+} // namespace json_detail
+
+inline nlohmann::json to_json(const TrackAnalysis& a)
+{
+    using json_detail::num;
+    const auto& s = a.structure;
+    nlohmann::json cues = nlohmann::json::array();
+    for (const auto& c : s.cue_points)
+        cues.push_back({ { "name", c.name }, { "position_sec", c.position_sec },
+                         { "color_rgb", c.color_rgb }, { "source", c.source } });
+    return {
+        { "analysis_version", a.analysis_version },
+        { "stage", a.stage },
+        { "duration_sec", a.duration_sec },
+        { "sample_rate", a.sample_rate },
+        { "tempo", { { "bpm", a.tempo_bpm }, { "confidence", a.tempo_confidence } } },
+        { "key", { { "name", a.key }, { "confidence", a.key_confidence } } },
+        { "loudness", { { "integrated_lufs", num(a.loudness.integrated_lufs) },
+                        { "short_term_max", num(a.loudness.short_term_max) },
+                        { "lra_lu", num(a.loudness.lra_lu) },
+                        { "true_peak_dbtp", num(a.loudness.true_peak_dbtp) },
+                        { "sample_peak_dbfs", num(a.loudness.sample_peak_dbfs) } } },
+        { "structure", {
+            { "bpm", s.bpm }, { "key", s.key },
+            { "beat_times", s.beat_times }, { "bar_times", s.bar_times }, { "phrase_times", s.phrase_times },
+            { "energy_per_bar", s.energy_per_bar }, { "energy_peaks", s.energy_peaks },
+            { "brightness_per_bar", s.brightness_per_bar },
+            { "vocal_presence_per_bar", s.vocal_presence_per_bar },
+            { "section_boundaries", s.section_boundaries },
+            { "cue_points", cues },
+            { "duration_seconds", s.duration_seconds }, { "num_bars", s.num_bars } } },
+    };
+}
+
+/** Returns nothing for JSON that is not a TrackAnalysis of this version. Never throws. */
+inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
+{
+    using json_detail::num;
+    using json_detail::vec;
+    try {
+        if (!j.is_object() || j.value("analysis_version", -1) != kAnalysisVersion) return std::nullopt;
+        TrackAnalysis a;
+        a.stage            = j.at("stage").get<int>();
+        a.duration_sec     = j.at("duration_sec").get<double>();
+        a.sample_rate      = j.at("sample_rate").get<double>();
+        a.tempo_bpm        = j.at("tempo").at("bpm").get<double>();
+        a.tempo_confidence = j.at("tempo").at("confidence").get<double>();
+        a.key              = j.at("key").at("name").get<std::string>();
+        a.key_confidence   = j.at("key").at("confidence").get<double>();
+        const auto& l = j.at("loudness");
+        a.loudness.integrated_lufs  = num(l, "integrated_lufs");
+        a.loudness.short_term_max   = num(l, "short_term_max");
+        a.loudness.lra_lu           = num(l, "lra_lu");
+        a.loudness.true_peak_dbtp   = num(l, "true_peak_dbtp");
+        a.loudness.sample_peak_dbfs = num(l, "sample_peak_dbfs");
+        const auto& s = j.at("structure");
+        auto& o = a.structure;
+        o.bpm                    = s.at("bpm").get<double>();
+        o.key                    = s.at("key").get<std::string>();
+        o.beat_times             = vec<double>(s, "beat_times");
+        o.bar_times              = vec<double>(s, "bar_times");
+        o.phrase_times           = vec<double>(s, "phrase_times");
+        o.energy_per_bar         = vec<float>(s, "energy_per_bar");
+        o.energy_peaks           = vec<int>(s, "energy_peaks");
+        o.brightness_per_bar     = vec<float>(s, "brightness_per_bar");
+        o.vocal_presence_per_bar = vec<float>(s, "vocal_presence_per_bar");
+        o.section_boundaries     = vec<int>(s, "section_boundaries");
+        o.duration_seconds       = s.at("duration_seconds").get<double>();
+        o.num_bars               = s.at("num_bars").get<int>();
+        for (const auto& c : s.at("cue_points")) {
+            CuePoint cp;
+            cp.name         = c.at("name").get<std::string>();
+            cp.position_sec = c.at("position_sec").get<double>();
+            cp.color_rgb    = c.at("color_rgb").get<uint32_t>();
+            cp.source       = c.at("source").get<std::string>();
+            o.cue_points.push_back(std::move(cp));
+        }
+        return a;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+} // namespace autoremix::dsp::analysis

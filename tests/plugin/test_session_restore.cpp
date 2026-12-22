@@ -8,6 +8,8 @@
 #include "ScreenEmpty.h"
 #include "session/SessionState.h"
 #include "session/StemCache.h"
+#include "session/AnalysisCache.h"
+#include "jobs/NativeJobs.h"
 
 #include "SignalFactory.h"
 #include "TestHelpers.h"
@@ -231,4 +233,81 @@ TEST_CASE("R-12: loading a file updates the processor's session", "[session][R-1
     CHECK(s.a.path == f.getFullPathName().toStdString());
     CHECK(s.a.stamp.known());
     CHECK(s.a.stamp.size == f.getSize());
+}
+
+TEST_CASE("AN-01: the analysis job decodes once and then reads the cache", "[session][AN-01][cache]")
+{
+    Scratch t("analysis_job");
+    const auto root = t.dir.getChildFile("cache");
+    autoremix::session::AnalysisCache cache(root);
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    int decodes = 0;
+    autoremix::jobs::DecodeFn decode = [&](const juce::File& f) {
+        ++decodes;
+        return autoremix::jobs::io::load_audio(fmt, f);
+    };
+    const auto token = std::make_shared<std::atomic<bool>>(false);
+
+    const auto a = write_wav(t.dir.getChildFile("a.wav"), 3.0);
+    const auto first = autoremix::jobs::analyze_track_cached(fmt, a.getFullPathName(), token, cache, decode);
+    REQUIRE(first.analysis != nullptr);
+    CHECK_FALSE(first.from_cache);
+    CHECK(first.stamp.known());
+    CHECK(decodes == 1);
+    CHECK(cache.file_for(first.stamp.sha256).existsAsFile());
+
+    // The same content under another name: no decode.
+    const auto copy = t.dir.getChildFile("copy.wav");
+    REQUIRE(a.copyFileTo(copy));
+    const auto second = autoremix::jobs::analyze_track_cached(fmt, copy.getFullPathName(), token, cache, decode);
+    REQUIRE(second.analysis != nullptr);
+    CHECK(second.from_cache);
+    CHECK(decodes == 1);
+    CHECK(second.analysis->tempo_bpm == first.analysis->tempo_bpm);
+    CHECK(second.analysis->structure.bar_times == first.analysis->structure.bar_times);
+
+    // An unreadable file: no analysis, nothing cached.
+    const auto junk = t.dir.getChildFile("junk.wav");
+    junk.replaceWithText("not audio");
+    const auto bad = autoremix::jobs::analyze_track_cached(fmt, junk.getFullPathName(), token, cache, decode);
+    CHECK(bad.analysis == nullptr);
+    CHECK_FALSE(cache.file_for(bad.stamp.sha256).exists());
+}
+
+TEST_CASE("AN-01: a restored session gets its analysis back from the cache", "[session][AN-01][editor]")
+{
+    REQUIRE_DISPLAY();
+    Scratch t("restore_analysis");
+    AutoRemixAudioProcessor proc;
+    auto s = make_session(t.dir, false);
+
+    // A cached analysis with a marker cue, so the test sees it came from the cache.
+    namespace an = autoremix::dsp::analysis;
+    an::TrackAnalysis cached;
+    cached.duration_sec = 1.0;
+    cached.sample_rate  = 44100.0;
+    cached.tempo_bpm    = 128.0;
+    cached.structure.bar_times = { 0.0, 0.5 };
+    cached.structure.num_bars  = 2;
+    cached.structure.cue_points.push_back({ "cached_marker", 0.5, 0xFF4A9EDBu, "auto" });
+    autoremix::session::AnalysisCache cache;
+    REQUIRE(cache.store(s.a.stamp.sha256, cached).wasOk());
+
+    SECTION("stems on disk") {}
+    SECTION("stems gone") { juce::File(s.a.stems_dir).deleteRecursively(false); }
+
+    proc.setSession(s);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+    auto* e = as_editor(ed);
+    auto& ctx = EditorTestAccess::ctx(*e);
+    for (int i = 0; i < 50 && ctx.analysis == nullptr; ++i) pump(100);
+    REQUIRE(ctx.analysis != nullptr);
+    CHECK(ctx.song_structure.bar_times == cached.structure.bar_times);
+    const bool has_marker = std::any_of(ctx.cue_points.begin(), ctx.cue_points.end(),
+                                        [](const an::CuePoint& c) { return c.name == "cached_marker"; });
+    CHECK(has_marker);
+    CHECK(ctx.detected_bpm == 128.0f);                     // as the session saved it
+
+    cache.file_for(s.a.stamp.sha256).deleteFile();
 }

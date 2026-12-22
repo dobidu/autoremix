@@ -197,6 +197,10 @@ loaded file.
   `~/.config/autoremix/cache/` (macOS `~/Library/autoremix/cache/`, Windows
   `%APPDATA%\autoremix\cache\`). Loading the same song again, even from another path or project,
   skips separation. The least recently used stems are removed above 2 GB.
+- **Analysis cache.** The file's analysis (tempo, beats, key, loudness, structure, auto cue points)
+  is saved as `analysis.json` in the same cache folder, by content. A song is analysed once; a
+  restored session gets its structure and cue points back from there. Set `AUTOREMIX_CACHE_DIR`
+  to an absolute path to keep the stem and analysis cache somewhere else.
 - **Moved files.** If the source file is gone, a panel offers **Locate...** (pick the file; the
   same content restores the session, other content is loaded as a new file) or **Forget**.
   A source file whose content changed is loaded as a new file.
@@ -496,7 +500,6 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
 - **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, but the UI does not show them yet.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
-- **Session state.** Cue points and the structure analysis are not saved. After a restore they stay empty until the file is loaded again.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 
 ---

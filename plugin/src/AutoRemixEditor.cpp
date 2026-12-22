@@ -268,19 +268,18 @@ void AutoRemixAudioProcessorEditor::startMashupFlow()
             ctx_.file_path_b = b_path_str;
             if (ctx_.set_status) ctx_.set_status("Track B: analyzing...");
 
-            struct Outcome { autoremix::FileAnalysis fa; autoremix::session::FileStamp stamp; };
+            using Outcome = autoremix::jobs::CachedAnalysis;
             auto work = [fmt = &audioProcessor.getFormatManager(), b_path_str]
                         (const autoremix::jobs::CancelToken& token) {
-                Outcome o;
-                o.fa = autoremix::jobs::analyze_file(*fmt, b_path_str);
-                o.stamp = autoremix::session::stamp_file(juce::File(b_path_str),
-                                                         [&token] { return autoremix::jobs::is_cancelled(token); });
-                return o;
+                return autoremix::jobs::analyze_track_cached(*fmt, b_path_str, token);
             };
             auto done = [this](Outcome o, bool cancelled) {   // guarded by alive_
                 if (cancelled) return;
-                if (o.fa.bpm > 0.0f) ctx_.detected_bpm_b = o.fa.bpm;
-                ctx_.detected_key_b = juce::String(o.fa.key);
+                const auto fa = o.analysis ? autoremix::dsp::analysis::to_file_analysis(*o.analysis)
+                                           : autoremix::FileAnalysis {};
+                if (fa.bpm > 0.0f) ctx_.detected_bpm_b = fa.bpm;
+                ctx_.detected_key_b = juce::String(fa.key);
+                ctx_.analysis_b = o.analysis;
                 ctx_.stamp_b = o.stamp;
                 ctx_.stems_b = {};
                 ctx_.mashup_mode_separating = true;
@@ -601,6 +600,40 @@ void AutoRemixAudioProcessorEditor::applyRestore(autoremix::session::Session s)
     }
     status_lbl.setText("Session restored: " + juce::File(ctx_.file_path).getFileName(),
                        juce::dontSendNotification);
+    restoreAnalysis(s);
+}
+
+// The analysis is not part of the session: it comes back from the analysis
+// cache by content hash, or is computed again in the background (35-01).
+// Tempo and key stay as the session saved them.
+void AutoRemixAudioProcessorEditor::restoreAnalysis(const autoremix::session::Session& s)
+{
+    ctx_.analysis   = {};
+    ctx_.analysis_b = {};
+    ctx_.song_structure = {};
+    ctx_.cue_points     = {};
+    using Outcome = autoremix::jobs::CachedAnalysis;
+    auto submit = [this](const std::string& path, bool is_b) {
+        auto work = [fmt = &audioProcessor.getFormatManager(), path = juce::String(path)]
+                    (const autoremix::jobs::CancelToken& token) {
+            return autoremix::jobs::analyze_track_cached(*fmt, path, token);
+        };
+        auto done = [this, path, is_b](Outcome o, bool cancelled) {   // guarded by alive_
+            if (cancelled || !o.analysis) return;
+            if (is_b) {
+                if (ctx_.file_path_b.toStdString() == path) ctx_.analysis_b = o.analysis;
+                return;
+            }
+            if (ctx_.file_path.toStdString() != path) return;          // a newer file took over
+            ctx_.analysis       = o.analysis;
+            ctx_.song_structure = o.analysis->structure;
+            ScreenEmpty::mergeCues(ctx_);
+            if (screen_) screen_->repaint();
+        };
+        trackJob(ctx_.jobs->submit<Outcome>(alive_, std::move(work), std::move(done)));
+    };
+    submit(s.a.path, false);
+    if (ctx_.file_path_b.isNotEmpty()) submit(ctx_.file_path_b.toStdString(), true);
 }
 
 void AutoRemixAudioProcessorEditor::loadAsNewFile(const juce::String& path, const juce::String& why)
@@ -712,6 +745,10 @@ void AutoRemixAudioProcessorEditor::forgetSession()
     session_ready_  = true;
     ctx_.file_path = {};
     ctx_.stamp     = {};
+    ctx_.analysis  = {};
+    ctx_.analysis_b = {};
+    ctx_.song_structure = {};
+    ctx_.cue_points     = {};
     ctx_.stems     = {};
     ctx_.output_path = {};
     ctx_.file_path_b = {};
@@ -729,8 +766,9 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
         case ScreenId::Empty: {
             auto* s = new ScreenEmpty(
                 ctx_,
-                [fmt = &audioProcessor.getFormatManager()](const juce::String& path) {
-                    return autoremix::jobs::analyze_file(*fmt, path);
+                [fmt = &audioProcessor.getFormatManager()](const juce::String& path,
+                                                           const autoremix::jobs::CancelToken& token) {
+                    return autoremix::jobs::analyze_track_cached(*fmt, path, token);
                 },
                 [this] { loadFile(); }
             );

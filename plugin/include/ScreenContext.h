@@ -8,6 +8,7 @@
 #include <vector>
 #include "PluginTypes.h"
 #include "dsp/NativeAnalysis.h"
+#include "dsp/NativeTrackAnalysis.h"
 #include "jobs/JobRunner.h"
 #include "session/SessionState.h"
 
@@ -122,6 +123,8 @@ struct ScreenContext {
 
     // ── Structural analysis + cue points (Phase 34) ───────────────────────────
     autoremix::dsp::analysis::SongStructure              song_structure;
+    // Full analysis of track A / B (35-01); null until it lands.
+    std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis> analysis, analysis_b;
     std::vector<autoremix::dsp::analysis::CuePoint>      cue_points;
     std::function<void()>                                on_cues_changed;
 };

@@ -25,10 +25,13 @@
 #include "dsp/NativePresetTypes.h"
 #include "dsp/ModelDownloader.h"
 #include "session/StemCache.h"
+#include "session/AnalysisCache.h"
+#include "dsp/NativeTrackAnalysis.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
+#include <memory>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -184,6 +187,47 @@ inline TrackAnalysis analyze_track(juce::AudioFormatManager& fmt, const juce::St
         if (!is_cancelled(cancel))
             out.structure = autoremix::dsp::analysis::analyze_structure(mono, sr);
     }
+    return out;
+}
+
+/** Result of the cached analysis job (plan 35-01). */
+struct CachedAnalysis {
+    std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis> analysis;   // null: unreadable file
+    autoremix::session::FileStamp stamp;
+    bool from_cache = false;
+};
+
+using DecodeFn = std::function<std::pair<juce::AudioBuffer<float>, double>(const juce::File&)>;
+
+/** Hashes the file, then returns its analysis from the cache, or decodes it
+ *  once, analyses the mix (stage 1) and stores the result. `decode` is for
+ *  tests; by default the file is read with `fmt`. */
+inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const juce::String& path,
+                                           const CancelToken& cancel,
+                                           autoremix::session::AnalysisCache cache = {},
+                                           DecodeFn decode = {})
+{
+    namespace an = autoremix::dsp::analysis;
+    CachedAnalysis out;
+    const juce::File file(path);
+    out.stamp = autoremix::session::stamp_file(file, [&cancel] { return is_cancelled(cancel); });
+    if (is_cancelled(cancel)) return out;
+    if (out.stamp.known()) {
+        if (auto hit = cache.lookup(out.stamp.sha256)) {
+            out.analysis   = std::make_shared<const an::TrackAnalysis>(std::move(*hit));
+            out.from_cache = true;
+            return out;
+        }
+    }
+    auto [buf, sr] = decode ? decode(file) : io::load_audio(fmt, file);
+    if (buf.getNumSamples() == 0 || sr <= 0.0 || is_cancelled(cancel)) return out;
+    auto a = an::analyze_mix(buf, sr, [&cancel] { return is_cancelled(cancel); });
+    if (is_cancelled(cancel)) return out;
+    if (out.stamp.known()) {
+        const auto r = cache.store(out.stamp.sha256, a);
+        if (r.failed()) juce::Logger::writeToLog("AutoRemix: analysis cache: " + r.getErrorMessage());
+    }
+    out.analysis = std::make_shared<const an::TrackAnalysis>(std::move(a));
     return out;
 }
 

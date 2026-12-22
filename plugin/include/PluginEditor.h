@@ -69,6 +69,7 @@ private:
     std::unique_ptr<RelinkPanel> relink_panel_;
     void restoreSession();
     void applyRestore(autoremix::session::Session s);
+    void restoreAnalysis(const autoremix::session::Session& s);
     void loadAsNewFile(const juce::String& path, const juce::String& why);
     void showRelink(const autoremix::session::Session& s);
     void locateMissing(autoremix::session::Session s);

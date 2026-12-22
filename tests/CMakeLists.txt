@@ -13,6 +13,8 @@ add_executable(autoremix_tests
   test_determinism_safety.cpp
   test_params.cpp
   test_session.cpp
+  test_loudness.cpp
+  test_track_analysis.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

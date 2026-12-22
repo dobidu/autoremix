@@ -9,13 +9,16 @@
 #include "PluginTypes.h"
 #include "dsp/NativeCueReader.h"
 #include "dsp/NativeCueSidecar.h"
+#include "jobs/NativeJobs.h"
 
 class ScreenEmpty : public ScreenBase,
                     public juce::FileDragAndDropTarget,
                     public juce::ChangeListener
 {
 public:
-    using AnalyzeFn      = std::function<autoremix::FileAnalysis(const juce::String&)>;
+    /** Hashes and analyses a file (cached by content, 35-01). Runs on a job thread. */
+    using AnalyzeFn      = std::function<autoremix::jobs::CachedAnalysis(const juce::String&,
+                                                                         const autoremix::jobs::CancelToken&)>;
     using FileChooserFn  = std::function<void()>;
 
     ScreenEmpty(ScreenContext&  ctx,
@@ -78,6 +81,7 @@ public:
         ctx_.detected_key = {};
         // A new file: earlier stems and output belong to the previous one.
         ctx_.stamp            = {};
+        ctx_.analysis         = {};
         ctx_.stems            = {};
         ctx_.output_path      = {};
         ctx_.render_is_mashup = false;
@@ -296,30 +300,37 @@ private:
         analysis_text_ = txt;
     }
 
-    void loadAndMergeCues()
+    void loadAndMergeCues() { mergeCues(ctx_); }
+
+public:
+    /** Auto cues from the structure analysis, then cues from the file's tags
+     *  and the user's sidecar on top (a cue within 0.1 s replaces the earlier one). */
+    static void mergeCues(ScreenContext& ctx)
     {
         namespace an = autoremix::dsp::analysis;
-        const juce::File f(ctx_.file_path.toStdString());
+        const juce::File f(ctx.file_path.toStdString());
         auto file_cues = load_cues_for_file(f);
         auto user_cues = load_user_cues(f);
 
-        ctx_.cue_points = ctx_.song_structure.cue_points;
+        ctx.cue_points = ctx.song_structure.cue_points;
 
-        auto mergeCue = [this](an::CuePoint c) {
-            auto it = std::find_if(ctx_.cue_points.begin(), ctx_.cue_points.end(),
+        auto mergeCue = [&ctx](an::CuePoint c) {
+            auto it = std::find_if(ctx.cue_points.begin(), ctx.cue_points.end(),
                 [&](const an::CuePoint& x){
                     return std::abs(x.position_sec - c.position_sec) < 0.1; });
-            if (it != ctx_.cue_points.end()) *it = std::move(c);
-            else ctx_.cue_points.push_back(std::move(c));
+            if (it != ctx.cue_points.end()) *it = std::move(c);
+            else ctx.cue_points.push_back(std::move(c));
         };
         for (auto& c : file_cues) mergeCue(std::move(c));
         for (auto& c : user_cues) mergeCue(std::move(c));
 
-        std::sort(ctx_.cue_points.begin(), ctx_.cue_points.end(),
+        std::sort(ctx.cue_points.begin(), ctx.cue_points.end(),
             [](const an::CuePoint& a, const an::CuePoint& b){
                 return a.position_sec < b.position_sec; });
-        if (ctx_.on_cues_changed) ctx_.on_cues_changed();
+        if (ctx.on_cues_changed) ctx.on_cues_changed();
     }
+
+private:
 
     void runAnalysis()
     {
@@ -331,50 +342,26 @@ private:
         // Work owns copies only (R-04a): no `this`, no member format manager.
         auto work = [analyze = analyze_fn_, path = ctx_.file_path]
                     (const autoremix::jobs::CancelToken& cancel) {
-            AnalysisOutcome out;
-            out.info = analyze(path);
-            if (autoremix::jobs::is_cancelled(cancel)) return out;
-            // Content hash for the session and the stem cache (34.5-09).
-            out.stamp = autoremix::session::stamp_file(juce::File(path),
-                                                       [&cancel] { return autoremix::jobs::is_cancelled(cancel); });
-            if (autoremix::jobs::is_cancelled(cancel)) return out;
-
-            // Full structure analysis for cue point auto-detection.
-            namespace an = autoremix::dsp::analysis;
-            juce::AudioFormatManager fmt;          // local: never shared across threads
-            fmt.registerBasicFormats();
-            std::unique_ptr<juce::AudioFormatReader> reader(fmt.createReaderFor(juce::File(path)));
-            if (reader && reader->lengthInSamples > 0) {
-                const int    n  = static_cast<int>(reader->lengthInSamples);
-                const double sr = reader->sampleRate;
-                const int    ch = static_cast<int>(reader->numChannels);
-                juce::AudioBuffer<float> buf(std::max(ch, 2), n);
-                buf.clear();
-                reader->read(&buf, 0, n, 0, true, true);
-                juce::AudioBuffer<float> mono(1, n);
-                mono.clear();
-                const float gain = 1.0f / static_cast<float>(buf.getNumChannels());
-                for (int c = 0; c < buf.getNumChannels(); ++c)
-                    mono.addFrom(0, 0, buf, c, 0, n, gain);
-                if (!autoremix::jobs::is_cancelled(cancel))
-                    out.structure = an::analyze_structure(mono, sr);
-            }
-            return out;
+            return analyze(path, cancel);   // one decode, cached by content hash (35-01)
         };
 
         // Message thread, only while this screen is alive, and only for the
         // most recent file.
-        auto done = [this, job_id](AnalysisOutcome out, bool cancelled) {
+        auto done = [this, job_id](autoremix::jobs::CachedAnalysis out, bool cancelled) {
             if (cancelled || job_id != analysis_job_id_) return;  // a newer job owns the UI
             analysing_            = false;
             analysis_interrupted_ = false;
+            const auto info = out.analysis ? autoremix::dsp::analysis::to_file_analysis(*out.analysis)
+                                           : autoremix::FileAnalysis {};
             const float old_bpm = ctx_.detected_bpm;
-            ctx_.detected_bpm   = out.info.bpm > 0.0f ? out.info.bpm : 0.0f;   // 0 = unknown
+            ctx_.detected_bpm   = info.bpm > 0.0f ? info.bpm : 0.0f;   // 0 = unknown
             if (ctx_.tempo_detected) ctx_.tempo_detected(old_bpm, ctx_.detected_bpm);
-            ctx_.detected_key   = juce::String(out.info.key);
+            ctx_.detected_key   = juce::String(info.key);
             // A failed or inconclusive analysis still lets the user go on.
             prepare_btn_.setEnabled(true);
-            ctx_.song_structure = std::move(out.structure);
+            ctx_.analysis       = out.analysis;
+            ctx_.song_structure = out.analysis ? out.analysis->structure
+                                               : autoremix::dsp::analysis::SongStructure {};
             ctx_.stamp          = out.stamp;
             if (ctx_.session_changed) ctx_.session_changed();
             if (ctx_.set_status) ctx_.set_status("Loaded " + juce::File(ctx_.file_path).getFileName());
@@ -382,14 +369,8 @@ private:
             updateAnalysisLabel();
             repaint();
         };
-        cancel_analysis_token_ = ctx_.jobs->submit<AnalysisOutcome>(alive_, std::move(work), std::move(done));
+        cancel_analysis_token_ = ctx_.jobs->submit<autoremix::jobs::CachedAnalysis>(alive_, std::move(work), std::move(done));
     }
-
-    struct AnalysisOutcome {
-        autoremix::FileAnalysis                 info;
-        autoremix::dsp::analysis::SongStructure structure;
-        autoremix::session::FileStamp           stamp;
-    };
 
     AnalyzeFn     analyze_fn_;
     FileChooserFn open_chooser_fn_;

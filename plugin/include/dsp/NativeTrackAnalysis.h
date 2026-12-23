@@ -70,6 +70,9 @@ struct TrackAnalysis {
     } curves;
     std::string vocal_source = "mix";   // where structure.vocal_presence_per_bar comes from: mix | stems
 
+    // Sections (35-04): stage 1 labels from the mix curves; stage 2 labels from the stems.
+    std::vector<Section> sections, stem_sections;
+
     loudness::Loudness loudness;
 
     SongStructure structure;            // beats, bars, phrases, per-bar curves, sections, cues

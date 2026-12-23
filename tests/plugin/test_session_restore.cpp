@@ -361,6 +361,8 @@ TEST_CASE("AN-03: after separation the cached analysis records the stems' bar 1,
     CHECK_FALSE(refined->stem_key.empty());                      // 35-03: key from the stems
     CHECK(refined->key == refined->stem_key);
     CHECK(refined->key_source == "stems");
+    CHECK(refined->stem_sections.size() == refined->sections.size());   // 35-04: relabelled from the stems
+    CHECK_FALSE(refined->stem_sections.empty());
     CHECK(refined->vocal_source == "stems");                     // 35-03: vocal curve from the stem
     for (float p : refined->structure.vocal_presence_per_bar) CHECK(p < 0.1f);   // silent vocal stem
 

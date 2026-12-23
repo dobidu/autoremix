@@ -630,4 +630,147 @@ inline juce::AudioBuffer<float> vocal_like_stem(const std::vector<int>& present,
     return b;
 }
 
+// ── Song-form test signals (plan 35-04) ─────────────────────────────────────
+
+/** A song with known sections, its stems and the truth. */
+struct SongForm {
+    juce::AudioBuffer<float> mix, drums, bass, other, vocals;
+    std::vector<double>      section_starts;   // seconds (first = first beat)
+    std::vector<std::string> labels;           // one per section
+    std::vector<double>      downbeats;        // every bar start
+    double bar_sec = 0.0;
+};
+
+struct SectionSpec {
+    std::string label;      // intro | verse | build | drop | breakdown | outro
+    int  bars = 8;
+    int  key_shift = 0;     // semitones added to every note of the section
+    int  fill_bar = -1;     // bar (0-based, within the section) with a snare/tom fill
+};
+
+namespace detail {
+
+/** Voice-like tone (see vocal_like_stem) from `at` for `len` samples. */
+inline void add_voice(juce::AudioBuffer<float>& b, int at, int len, double sr, double f0_base)
+{
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    double phase = 0.0;
+    for (int i = 0; i < len && at + i < b.getNumSamples(); ++i) {
+        const double t = (double) i / sr;
+        const double f0 = f0_base * (1.0 + 0.1 * t / ((double) len / sr)) + 4.0 * std::sin(twoPi * 5.0 * t);
+        phase += twoPi * f0 / sr;
+        double v = 0.0;
+        for (int h = 1; h <= 12; ++h) {
+            const double f = h * f0;
+            const double g = std::exp(-std::pow((f - 700.0) / 250.0, 2)) + 0.6 * std::exp(-std::pow((f - 1200.0) / 300.0, 2)) + 0.05;
+            v += g * std::sin(h * phase);
+        }
+        const double env = std::min(1.0, t / 0.03) * std::min(1.0, ((double) len / sr - t) / 0.03);
+        const float x = (float) (0.12 * env * v);
+        for (int c = 0; c < b.getNumChannels(); ++c) b.addSample(c, at + i, x);
+    }
+}
+
+} // namespace detail
+
+/** Builds a song from section specs at `bpm` (4/4, first beat at 0.2 s).
+ *  intro: pads only. verse: kick 1+3, snare 2+4, hats, bass on 1, plucked chords A, voice.
+ *  build: snare roll doubling every 2 bars, rising bright noise, chords A, no kick or bass.
+ *  drop: kick every beat, bass on every beat, hats on 8ths, loud chords B, voice.
+ *  breakdown: pads on chords B, voice. outro: pads + hats. Chords A = Am F C G,
+ *  chords B = F G Em Am (A minor), every note shifted by the section's key_shift. */
+inline SongForm song_form(const std::vector<SectionSpec>& sections, double bpm, double sr)
+{
+    SongForm f;
+    const double beat = 60.0 / bpm, bar = 4.0 * beat;
+    f.bar_sec = bar;
+    int total_bars = 0;
+    for (const auto& s : sections) total_bars += s.bars;
+    const double t0 = 0.2;
+    const int total = (int) std::llround((t0 + total_bars * bar + 1.0) * sr);
+    for (auto* b : { &f.mix, &f.drums, &f.bass, &f.other, &f.vocals }) { b->setSize(2, total); b->clear(); }
+    static const std::vector<std::vector<int>> chords_a = { { 57, 60, 64 }, { 53, 57, 60 }, { 60, 64, 67 }, { 55, 59, 62 } };
+    static const std::vector<std::vector<int>> chords_b = { { 53, 57, 60 }, { 55, 59, 62 }, { 52, 55, 59 }, { 57, 60, 64 } };
+    static const std::vector<int> bass_a = { 33, 29, 36, 31 }, bass_b = { 29, 31, 28, 33 };
+    uint32_t st = 0xC0FFEEu;
+    int bar_index = 0;
+    for (const auto& sec : sections) {
+        f.section_starts.push_back(t0 + bar_index * bar);
+        f.labels.push_back(sec.label);
+        const bool is_b = sec.label == "drop" || sec.label == "breakdown";
+        const auto& chords = is_b ? chords_b : chords_a;
+        const auto& basses = is_b ? bass_b : bass_a;
+        auto shift = [&](std::vector<int> v) { for (auto& n : v) n += sec.key_shift; return v; };
+        for (int k = 0; k < sec.bars; ++k, ++bar_index) {
+            const double tb = t0 + bar_index * bar;
+            const int at = (int) std::llround(tb * sr), len = (int) std::llround(bar * sr);
+            f.downbeats.push_back((double) at / sr);
+            const auto chord = shift(chords[(size_t) (k % 4)]);
+            const int bass_note = basses[(size_t) (k % 4)] + sec.key_shift;
+            auto beat_at = [&](double b) { return (int) std::llround((tb + b * beat) * sr); };
+            const std::string& L = sec.label;
+            if (L == "intro" || L == "breakdown" || L == "outro")
+                detail::add_notes(f.other, at, len, sr, chord, L == "outro" ? 0.12f : 0.2f, 0.0);
+            if (L == "verse") {
+                for (int b = 0; b < 4; ++b) {
+                    if (b % 2 == 0) detail::add_kick(f.drums, beat_at(b), sr);
+                    else            detail::add_noise(f.drums, beat_at(b), sr, 0.4f, 0.025, false, st);
+                }
+                detail::add_notes(f.bass, at, len, sr, { bass_note }, 0.45f, 0.6);
+                for (int b = 0; b < 4; ++b)
+                    detail::add_notes(f.other, beat_at(b), (int) (beat * sr), sr, chord, 0.2f, 0.25);
+                detail::add_voice(f.vocals, at, (int) (len * 0.9), sr, 220.0 * std::pow(2.0, sec.key_shift / 12.0));
+            }
+            if (L == "build") {
+                const int per_beat = 2 << std::min(2, k / 2);                 // 2, 4, 8 hits per beat
+                for (int h = 0; h < 4 * per_beat; ++h)
+                    detail::add_noise(f.drums, beat_at((double) h / per_beat), sr, 0.15f + 0.25f * (float) (k + 1) / (float) sec.bars, 0.02, false, st);
+                for (int h = 0; h < 16; ++h)
+                    detail::add_noise(f.other, beat_at(h / 4.0), sr, 0.03f + 0.1f * (float) (k * 16 + h) / (float) (sec.bars * 16), 0.05, true, st);
+                detail::add_notes(f.other, at, len, sr, chord, 0.15f, 0.0);
+            }
+            if (L == "drop") {
+                for (int b = 0; b < 4; ++b) {
+                    detail::add_kick(f.drums, beat_at(b), sr, 0.9f);
+                    if (b % 2 == 1) detail::add_noise(f.drums, beat_at(b), sr, 0.45f, 0.025, false, st);
+                    detail::add_notes(f.bass, beat_at(b), (int) (beat * sr), sr, { bass_note }, 0.5f, 0.3);
+                }
+                detail::add_notes(f.other, at, len, sr, chord, 0.35f, 0.0);
+                detail::add_voice(f.vocals, at, (int) (len * 0.9), sr, 260.0 * std::pow(2.0, sec.key_shift / 12.0));
+            }
+            if (L == "breakdown")
+                detail::add_voice(f.vocals, at, (int) (len * 0.9), sr, 200.0);
+            if (L == "verse" || L == "drop" || L == "outro")
+                for (int h = 0; h < 8; ++h)
+                    detail::add_noise(f.drums, beat_at(h / 2.0), sr, L == "drop" ? 0.12f : 0.08f, 0.006, true, st);
+            if (k == sec.fill_bar)                                            // one-bar fill on top
+                for (int h = 0; h < 16; ++h)
+                    detail::add_noise(f.drums, beat_at(h / 4.0), sr, 0.35f, 0.03, false, st);
+        }
+    }
+    f.mix.makeCopyOf(f.drums);
+    for (auto* b : { &f.bass, &f.other, &f.vocals })
+        for (int c = 0; c < 2; ++c) f.mix.addFrom(c, 0, *b, c, 0, total);
+    return f;
+}
+
+/** The standard test form: intro 4, verse 8, build 4, drop 8, breakdown 4, drop 8, outro 4. */
+inline std::vector<SectionSpec> standard_form()
+{
+    return { { "intro", 4 }, { "verse", 8 }, { "build", 4 }, { "drop", 8 },
+             { "breakdown", 4 }, { "drop", 8 }, { "outro", 4 } };
+}
+
+/** Slow pads with no percussion (a beatless intro or ambient piece). */
+inline juce::AudioBuffer<float> beatless_pads(double seconds, double sr)
+{
+    juce::AudioBuffer<float> b(2, (int) std::llround(seconds * sr));
+    b.clear();
+    static const std::vector<std::vector<int>> chords = { { 57, 60, 64 }, { 53, 57, 60 }, { 60, 64, 67 }, { 55, 59, 62 } };
+    const int len = (int) (3.7 * sr);                                // changes off any beat grid
+    for (int k = 0; k * len < b.getNumSamples(); ++k)
+        detail::add_notes(b, k * len, len, sr, chords[(size_t) (k % 4)], 0.25f, 0.0);
+    return b;
+}
+
 } // namespace autoremix::test

@@ -6,8 +6,9 @@
 //   section boundaries (AN-10): per-bar chroma, MFCC and level, a 3-bar
 //     median (a one-bar fill is not a section), z-scored, cosine
 //     self-similarity, checkerboard novelty along the diagonal (Foote 2000)
-//     with a Gaussian-tapered 4-bar half-width, peaks snapped to the 4-bar
-//     phrase grid
+//     with a Gaussian-tapered 4-bar half-width, peaks kept by prominence
+//     and snapped to the 4-bar phrase grid (thresholds set on the synthetic
+//     song forms and 8 library tracks, 35-04)
 //   repetition groups: sections whose mean feature vectors are close
 //   section labels (AN-12): rules over the 35-03 per-bar curves (stage 1)
 //     or the stems' energy shares (stage 2)
@@ -35,8 +36,8 @@ inline constexpr int    kKernelHalf   = 4;       // bars on each side of a bound
 inline constexpr int    kMinSection   = 4;       // bars between boundaries
 inline constexpr int    kEdgeBars     = 2;       // no boundary closer to either end
 inline constexpr int    kPhrase       = 4;       // bars per phrase
-inline constexpr double kPeakStd      = 0.5;     // novelty peak: above mean + 0.5 std
-inline constexpr float  kGroupCos     = 0.8f;    // same repetition group at or above
+inline constexpr double kPeakProminence = 0.35;  // novelty peak: prominence ≥ this × the largest novelty
+inline constexpr float  kGroupCos     = 0.6f;    // same repetition group at or above (section means)
 inline constexpr float  kPresent      = 0.6f;    // × track mean: percussion / low end present
 inline constexpr float  kBuildDensityRise = 1.0f, kBuildEnergyRise = 0.1f;
 inline constexpr double kChromaLowHz  = 65.0, kChromaHighHz = 4000.0;
@@ -279,7 +280,8 @@ struct Segmentation {
     std::vector<int>   group;
 };
 
-/** Peaks of the novelty: local maxima within ±2 bars above mean + 0.5 std,
+/** Peaks of the novelty: local maxima within ±2 bars whose prominence (height
+ *  above the higher valley within 4 bars) is ≥ kPeakProminence × the largest novelty,
  *  strongest first, kMinSection apart and kEdgeBars from either end; then
  *  moved onto the phrase grid when one bar away from a phrase start. */
 inline Segmentation segment(const std::vector<std::vector<float>>& features, int first_tracked)
@@ -292,17 +294,22 @@ inline Segmentation segment(const std::vector<std::vector<float>>& features, int
     if (B >= 2 * kEdgeBars + 1) {
         const auto S = self_similarity(features);
         const auto nov = checkerboard_novelty(S);
-        double m = 0.0, v = 0.0, mx = 0.0;
-        const int cnt = B - 1;
-        for (int b = 1; b < B; ++b) { m += nov[(size_t) b]; mx = std::max(mx, (double) nov[(size_t) b]); }
-        m /= cnt;
-        for (int b = 1; b < B; ++b) v += (nov[(size_t) b] - m) * (nov[(size_t) b] - m);
-        const double thr = std::max(m + kPeakStd * std::sqrt(v / cnt), 0.05);
+        double mx = 0.0;
+        for (int b = 1; b < B; ++b) mx = std::max(mx, (double) nov[(size_t) b]);
 
+        // Prominence: height above the higher of the two valleys within kKernelHalf bars.
+        auto prominence = [&](int b) {
+            float lo_l = nov[(size_t) b], lo_r = nov[(size_t) b];
+            for (int d = 1; d <= kKernelHalf; ++d) {
+                if (b - d >= 1) lo_l = std::min(lo_l, nov[(size_t) (b - d)]);
+                if (b + d < B)  lo_r = std::min(lo_r, nov[(size_t) (b + d)]);
+            }
+            return (double) nov[(size_t) b] - std::max(lo_l, lo_r);
+        };
         std::vector<int> cand;
         for (int b = kEdgeBars; b <= B - kEdgeBars; ++b) {
             if (b >= B) break;
-            bool peak = nov[(size_t) b] > thr;
+            bool peak = nov[(size_t) b] > 0.05f && prominence(b) >= kPeakProminence * mx;
             for (int d = -2; d <= 2 && peak; ++d)
                 if (d != 0 && b + d >= 1 && b + d < B && nov[(size_t) (b + d)] > nov[(size_t) b]) peak = false;
             if (peak) cand.push_back(b);

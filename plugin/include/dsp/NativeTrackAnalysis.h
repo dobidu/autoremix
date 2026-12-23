@@ -10,6 +10,7 @@
 #include "PluginTypes.h"
 #include "dsp/NativeAnalysis.h"
 #include "dsp/NativeLoudness.h"
+#include "dsp/NativeTimbre.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <nlohmann/json.hpp>
@@ -46,6 +47,22 @@ struct TrackAnalysis {
     double stem_downbeat_confidence = 0.0;
     std::string key;                    // "" = unknown
     double key_confidence   = 0.0;
+    double tuning_cents     = 0.0;
+    int    key_wheel        = 0;        // 1..12 on the wheel of fifths, 0 = unknown
+    bool   key_minor        = false;
+    // Stage 2: key of the vocals + other + bass stems (drums left out).
+    std::string stem_key;
+    double stem_key_confidence = 0.0;
+
+    // Per-bar timbre curves (35-03), on structure.bar_times.
+    struct Curves {
+        std::vector<float> low, mid, high;        // spectral balance shares
+        double low_mean = 0.0, mid_mean = 0.0, high_mean = 0.0;
+        std::vector<float> percussive;            // P / (H + P)
+        std::vector<float> energy_db, onset_density, energy;
+        std::vector<float> vocal_presence_mix;    // stage-1 mix heuristic, kept after stage 2
+    } curves;
+    std::string vocal_source = "mix";   // where structure.vocal_presence_per_bar comes from: mix | stems
 
     loudness::Loudness loudness;
 
@@ -102,6 +119,16 @@ inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& 
     const auto d = estimate_downbeat_stems(drums, bass, sr, beats, m);
     a.stem_downbeat_sec        = beats[(size_t) d.phase];
     a.stem_downbeat_confidence = d.confidence;
+}
+
+/** Stage 2 (35-03): bar 1 from drums + bass (recorded), key from vocals + other +
+ *  bass, vocal presence from the vocal stem. RED STAGE: downbeat only. */
+inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& vocals,
+                              const juce::AudioBuffer<float>& drums, const juce::AudioBuffer<float>& bass,
+                              const juce::AudioBuffer<float>& other, double sr)
+{
+    juce::ignoreUnused(vocals, other);
+    refine_with_stems(a, drums, bass, sr);
 }
 
 inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }

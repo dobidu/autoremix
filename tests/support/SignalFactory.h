@@ -518,4 +518,116 @@ inline BeatSignal bar_pattern(const BarSpec& spec, double sr)
     return s;
 }
 
+
+// ── Harmony + timbre test signals (plan 35-03) ──────────────────────────────
+
+/** A I–IV–V–I progression (minor: i–iv–V–i, V major) in the key with root pitch
+ *  class `root` (0 = C), two bars per chord at `bpm`, sustained triads with the
+ *  bass note an octave below, every note shifted by `detune_cents`. When
+ *  `drums_db` is finite, drum_pattern is added at that level relative to the
+ *  chords' RMS (+6 = drums 6 dB louder). */
+inline juce::AudioBuffer<float> chord_progression(int root, bool minor, double bpm, double sr,
+                                                  double detune_cents = 0.0,
+                                                  double drums_db = -HUGE_VAL)
+{
+    const double bar = 4.0 * 60.0 / bpm;
+    const double seconds = 8.0 * bar + 0.5;
+    const int total = (int) std::llround(seconds * sr);
+    juce::AudioBuffer<float> chords(2, total);
+    chords.clear();
+    const int r = 48 + root;                                         // root in octave 3
+    const int third = minor ? 3 : 4;
+    const std::vector<std::vector<int>> prog = {
+        { r, r + third, r + 7 },                                    // I / i
+        { r + 5, r + 5 + third, r + 12 },                           // IV / iv
+        { r + 7, r + 11, r + 14 },                                  // V (major in both modes)
+        { r, r + third, r + 7 } };
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const double shift = std::pow(2.0, detune_cents / 1200.0);
+    const int len = (int) std::llround(2.0 * bar * sr);
+    for (size_t c = 0; c < prog.size(); ++c) {
+        const int at = (int) std::llround((double) c * 2.0 * bar * sr);
+        std::vector<int> notes = prog[c];
+        notes.push_back(prog[c][0] - 12);                            // bass
+        for (int i = 0; i < len && at + i < total; ++i) {
+            const double t = (double) i / sr;
+            double env = std::min(1.0, t / 0.01) * std::min(1.0, (double) (len - i) / (0.005 * sr));
+            double v = 0.0;
+            for (int n : notes) {
+                const double f = 440.0 * std::pow(2.0, (n - 69) / 12.0) * shift;
+                v += std::sin(twoPi * f * t) + 0.5 * std::sin(twoPi * 2 * f * t)
+                   + 0.25 * std::sin(twoPi * 3 * f * t);
+            }
+            const float x = (float) (0.06 * env * v);
+            chords.addSample(0, at + i, x);
+            chords.addSample(1, at + i, x);
+        }
+    }
+    if (!std::isfinite(drums_db)) return chords;
+    auto drums = drum_pattern(bpm, seconds, sr);
+    const double gain = std::pow(10.0, (rms_db(chords, sr, 0.0) + drums_db - rms_db(drums, sr, 0.0)) / 20.0);
+    for (int c = 0; c < 2; ++c) chords.addFrom(c, 0, drums, c, 0, total, (float) gain);
+    return chords;
+}
+
+/** Bars of fixed length `bar_sec` (starting at 0) as bar_times. */
+inline std::vector<double> fixed_bars(double bar_sec, double seconds)
+{
+    std::vector<double> bars;
+    for (double t = 0.0; t + bar_sec <= seconds + 1e-9; t += bar_sec) bars.push_back(t);
+    return bars;
+}
+
+/** One bar per entry of `bands`: 0 = low (80/120/180 Hz), 1 = mid (600/1200/2500 Hz),
+ *  2 = high (6/9/12 kHz) sine clusters, equal peak level. */
+inline juce::AudioBuffer<float> band_bars(const std::vector<int>& bands, double bar_sec, double sr)
+{
+    static const double hz[3][3] = { { 80, 120, 180 }, { 600, 1200, 2500 }, { 6000, 9000, 12000 } };
+    const int len = (int) std::llround(bar_sec * sr);
+    juce::AudioBuffer<float> b(2, len * (int) bands.size());
+    b.clear();
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    for (size_t k = 0; k < bands.size(); ++k)
+        for (int i = 0; i < len; ++i) {
+            const double t = (double) i / sr;
+            double v = 0.0;
+            for (double f : hz[bands[k]]) v += std::sin(twoPi * f * t);
+            const float x = (float) (0.15 * v);
+            b.setSample(0, (int) k * len + i, x);
+            b.setSample(1, (int) k * len + i, x);
+        }
+    return b;
+}
+
+/** Voice-like stem: a 200–260 Hz glide with 5 Hz vibrato and 12 harmonics shaped
+ *  by two formants (≈700 Hz and ≈1200 Hz), present only in the bars listed
+ *  (0-based) of a `bars`-bar timeline with bars of `bar_sec`. */
+inline juce::AudioBuffer<float> vocal_like_stem(const std::vector<int>& present, int bars,
+                                                double bar_sec, double sr)
+{
+    const int len = (int) std::llround(bar_sec * sr);
+    juce::AudioBuffer<float> b(2, len * bars);
+    b.clear();
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    for (int k : present) {
+        double phase = 0.0;
+        for (int i = 0; i < len; ++i) {
+            const double t = (double) i / sr;
+            const double f0 = 200.0 + 60.0 * (t / bar_sec) + 4.0 * std::sin(twoPi * 5.0 * t);
+            phase += twoPi * f0 / sr;
+            double v = 0.0;
+            for (int h = 1; h <= 12; ++h) {
+                const double f = h * f0;
+                const double g = std::exp(-std::pow((f - 700.0) / 250.0, 2)) + 0.6 * std::exp(-std::pow((f - 1200.0) / 300.0, 2)) + 0.05;
+                v += g * std::sin(h * phase);
+            }
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (bar_sec - t) / 0.03);
+            const float x = (float) (0.2 * env * v);
+            b.setSample(0, k * len + i, x);
+            b.setSample(1, k * len + i, x);
+        }
+    }
+    return b;
+}
+
 } // namespace autoremix::test

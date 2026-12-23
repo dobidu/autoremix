@@ -16,6 +16,8 @@ add_executable(autoremix_tests
   test_loudness.cpp
   test_track_analysis.cpp
   test_rhythm.cpp
+  test_harmony.cpp
+  test_timbre.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

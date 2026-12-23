@@ -313,7 +313,7 @@ TEST_CASE("AN-01: a restored session gets its analysis back from the cache", "[s
     cache.file_for(s.a.stamp.sha256).deleteFile();
 }
 
-TEST_CASE("AN-03: after separation the cached analysis records the stems' bar 1", "[session][AN-03][stage2]")
+TEST_CASE("AN-03: after separation the cached analysis records the stems' bar 1, key and vocals", "[session][AN-03][stage2]")
 {
     Scratch t("stage2");
     autoremix::session::AnalysisCache cache(t.dir.getChildFile("cache"));
@@ -358,6 +358,9 @@ TEST_CASE("AN-03: after separation the cached analysis records the stems' bar 1"
     CHECK(refined->stage == 2);
     CHECK(std::abs(refined->stem_downbeat_sec - sig.downbeats[0]) <= 0.030);
     CHECK(refined->structure.bar_times == first.analysis->structure.bar_times);
+    CHECK_FALSE(refined->stem_key.empty());                      // 35-03: key from the stems
+    CHECK(refined->vocal_source == "stems");                     // 35-03: vocal curve from the stem
+    for (float p : refined->structure.vocal_presence_per_bar) CHECK(p < 0.1f);   // silent vocal stem
 
     const auto again = cache.lookup(first.stamp.sha256);
     REQUIRE(again.has_value());

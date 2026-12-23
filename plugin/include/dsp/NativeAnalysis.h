@@ -573,6 +573,7 @@ chroma_vector(const juce::AudioBuffer<float>& audio, double sr)
 struct KeyEstimate {
     std::string key;           // "C", "Am", ... ; empty = unknown
     double      confidence = 0.0;   // 0..1
+    double      tuning_cents = 0.0; // deviation of the pitch grid from A = 440 Hz
 };
 
 /** Krumhansl-Schmuckler key estimate with an energy gate (silence → no key)
@@ -1111,5 +1112,6 @@ auto_detect_cues(const SongStructure& s)
 
 } // namespace autoremix::dsp::analysis
 
-// Rhythm (35-02) and analyze_structure, which builds on it.
+// Harmony (35-03), then rhythm (35-02) and analyze_structure, which builds on both.
+#include "dsp/NativeHarmony.h"
 #include "dsp/NativeRhythm.h"

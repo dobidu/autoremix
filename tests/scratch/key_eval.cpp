@@ -121,7 +121,7 @@ int main(int argc, char** argv)
     fmt.registerBasicFormats();
 
     if (argc == 3 && std::string(argv[1]) == "--time") {
-        const auto audio = load(fmt, juce::File(argv[2]), 0.0);
+        const auto audio = load(fmt, juce::File(juce::String::fromUTF8(argv[2])), 0.0);
         auto secs = [](auto&& fn) {
             const auto t0 = std::chrono::steady_clock::now();
             fn();
@@ -140,11 +140,15 @@ int main(int argc, char** argv)
             an::balance_and_percussive(mono, kSr, bars);
             an::energy_curve(audio, kSr, bars);
         });
-        const double before = total - key_now + key_old - curves;   // the 35-02 analysis
+        const double structure = secs([&] {                            // 35-04 sections
+            const auto seg = an::segment(an::structure_features(an::to_mono(mono), kSr, bars), 0);
+            an::label_sections(seg, (int) bars.size(), an::label_inputs_of(a));
+        });
+        const double before = total - key_now + key_old - curves - structure;   // the 35-02 analysis
         std::printf("%.1f s of audio: analyze_mix %.2f s; key %.2f s (35-02 key %.2f s); curves %.2f s; "
-                    "35-02 equivalent %.2f s; ratio %.2f (key %s, %d bars)\n",
-                    audio.getNumSamples() / kSr, total, key_now, key_old, curves, before, total / before,
-                    a.key.c_str(), (int) bars.size());
+                    "structure %.2f s; 35-02 equivalent %.2f s; ratio %.2f; vs 35-03 %.2f (key %s, %d bars, %d sections)\n",
+                    audio.getNumSamples() / kSr, total, key_now, key_old, curves, structure, before, total / before,
+                    total / (total - structure), a.key.c_str(), (int) bars.size(), (int) a.sections.size());
         return 0;
     }
     if (argc < 2) { std::fprintf(stderr, "usage: key_eval <list.tsv> [<model.onnx> <n_stems>] | --time <file>\n"); return 2; }

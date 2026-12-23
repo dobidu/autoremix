@@ -251,19 +251,27 @@ inline Rhythm analyze_rhythm(const juce::AudioBuffer<float>& audio, double sr)
     return r;
 }
 
-/** Per-bar curves, sections and auto cues from `s.bar_times` (and the mix). */
-inline void fill_bar_features(SongStructure& s, const juce::AudioBuffer<float>& audio, double sr)
+/** Per-bar curves, sections and auto cues from `s.bar_times` (and the mix).
+ *  `first_tracked` is bar 1 of the music on that grid (phrase alignment). */
+inline void fill_bar_features(SongStructure& s, const juce::AudioBuffer<float>& audio, double sr,
+                              int first_tracked = 0)
 {
     s.num_bars               = (int) s.bar_times.size();
     s.energy_per_bar         = energy_per_bar(audio, sr, s.bar_times);
     s.energy_peaks           = energy_peaks(s.energy_per_bar, 4);
     s.brightness_per_bar     = spectral_centroid_per_bar(audio, sr, s.bar_times);
     s.vocal_presence_per_bar = vocal_presence_per_bar(audio, sr, s.bar_times);
-    s.section_boundaries     = section_boundaries(s.energy_per_bar, s.brightness_per_bar, 4);
+    // Sections from self-similarity (35-04); auto cues named from labels later by analyze_mix.
+    const auto seg = segment(structure_features(to_mono(audio), sr, s.bar_times), first_tracked);
+    s.section_boundaries.assign(seg.starts.begin() + 1, seg.starts.end());
+    s.section_confidence.assign(seg.confidence.begin() + 1, seg.confidence.end());
+    s.section_group          = seg.group;
     s.cue_points             = auto_detect_cues(s);
 }
 
-/** All SongStructure fields, from a rhythm analysis of the same audio. */
+/** All SongStructure fields, from a rhythm analysis of the same audio. The
+ *  bar grid covers the whole track (extend_bar_grid, 35-04); phrases start
+ *  every 4 bars from the first tracked bar. */
 inline SongStructure
 analyze_structure(const juce::AudioBuffer<float>& audio, double sr, const Rhythm& rhythm)
 {
@@ -273,9 +281,10 @@ analyze_structure(const juce::AudioBuffer<float>& audio, double sr, const Rhythm
     s.bpm              = rhythm.tempo.confidence > 0.0 && rhythm.tempo.bpm > 0.0 ? rhythm.tempo.bpm : 120.0;
     s.key              = detect_key(audio, sr);
     s.beat_times       = rhythm.beats;
-    s.bar_times        = rhythm.bars;
-    s.phrase_times     = rhythm.phrases;
-    fill_bar_features(s, audio, sr);
+    const auto grid    = extend_bar_grid(rhythm.bars, s.duration_seconds, s.bpm, rhythm.meter.beats_per_bar);
+    s.bar_times        = grid.bars;
+    s.phrase_times     = phrase_times_of(grid);
+    fill_bar_features(s, audio, sr, grid.first_tracked);
     return s;
 }
 

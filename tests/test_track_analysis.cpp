@@ -24,7 +24,7 @@ juce::AudioBuffer<float> mono_of(const juce::AudioBuffer<float>& b)
     return m;
 }
 
-void check_same_structure(const an::SongStructure& a, const an::SongStructure& b)
+void check_same_structure(const an::SongStructure& a, const an::SongStructure& b, bool same_cues = true)
 {
     CHECK(a.bpm == b.bpm);
     CHECK(a.key == b.key);
@@ -38,6 +38,9 @@ void check_same_structure(const an::SongStructure& a, const an::SongStructure& b
     CHECK(a.section_boundaries == b.section_boundaries);
     CHECK(a.duration_seconds == b.duration_seconds);
     CHECK(a.num_bars == b.num_bars);
+    CHECK(a.section_confidence == b.section_confidence);
+    CHECK(a.section_group == b.section_group);
+    if (!same_cues) return;
     REQUIRE(a.cue_points.size() == b.cue_points.size());
     for (size_t i = 0; i < a.cue_points.size(); ++i) {
         CHECK(a.cue_points[i].name == b.cue_points[i].name);
@@ -96,7 +99,9 @@ TEST_CASE("AN-01: the SongStructure view equals analyze_structure", "[analysis-m
     const double sr = 48000.0;
     const auto mix = drum_pattern(100.0, 40.0, sr);
     const auto a = an::analyze_mix(mix, sr);
-    check_same_structure(an::to_song_structure(a), an::analyze_structure(mono_of(mix), sr));
+    // Auto cues differ by design: analyze_mix names them from the section labels (35-04).
+    check_same_structure(an::to_song_structure(a), an::analyze_structure(mono_of(mix), sr), false);
+    CHECK(a.structure.cue_points.size() == a.sections.size());
 }
 
 TEST_CASE("AN-01: an empty buffer gives an invalid analysis", "[analysis-model][AN-01]")

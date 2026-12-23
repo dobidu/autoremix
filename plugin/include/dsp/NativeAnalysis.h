@@ -255,7 +255,8 @@ struct TempoEstimate {
     double confidence = 0.0;   // 0..1
     double alt_bpm    = 0.0;   // the other octave (½× or 2×) in range, 0 = none (35-02)
     double alt_score  = 0.0;   // 0..1, its ACF height relative to the chosen period
-    double onset_skew = 0.0;   // skewness of the tempo band's frame-to-frame change (35-04 gate)
+    double onset_skew   = 0.0; // skewness of the tempo band's frame-to-frame change (35-04 gate)
+    double onset_active = 1.0; // share of frames with a flux peak (35-04 gate)
 };
 
 inline double rms_dbfs(const std::vector<float>& mono)
@@ -285,10 +286,57 @@ inline double parabolic_peak(const std::vector<double>& y, int i)
 inline constexpr float kTempoLogGamma = 100.0f;
 inline constexpr float kTempoMaxHz    = 1000.0f;
 inline constexpr double kTempoMinSkew  = 0.25;   // onset skew for full tempo confidence (35-04)
+inline constexpr double kTempoMaxActive = 0.30;   // or at most this share of active flux frames
+
+/** How the tempo band's spectrum moves (35-04 tempo gate). */
+struct OnsetShape {
+    // Skewness of the signed frame-to-frame change: attacks rise fast and
+    // decay slowly (positive skew); beating partials and the frame ripple of a
+    // steady tone are symmetric (≈ 0). 35-04: 40 library tracks 0.29–4.9,
+    // steady triads −0.01, a sine 0.00 — and short clicks ≈ 0 too.
+    double skew = 0.0;
+    // Share of frames whose positive flux is above 20 % of its 99th
+    // percentile: clicks and drums are sparse (2–8 %), ripple and beating
+    // dense (≥ 40 %).
+    double active = 1.0;
+};
+
+inline OnsetShape onset_shape(const std::vector<std::vector<float>>& mag)
+{
+    OnsetShape o;
+    if (mag.size() <= 8) return o;
+    std::vector<double> d, pf;
+    for (size_t f = 1; f < mag.size(); ++f) {
+        double x = 0.0, p = 0.0;
+        for (size_t b = 0; b < mag[f].size(); ++b) {
+            const float diff = mag[f][b] - mag[f - 1][b];
+            x += diff;
+            p += std::max(0.0f, diff);
+        }
+        d.push_back(x);
+        pf.push_back(p);
+    }
+    double m = 0.0;
+    for (double x : d) m += x;
+    m /= (double) d.size();
+    double m2 = 0.0, m3 = 0.0;
+    for (double x : d) { m2 += (x - m) * (x - m); m3 += (x - m) * (x - m) * (x - m); }
+    m2 /= (double) d.size();
+    m3 /= (double) d.size();
+    o.skew = m2 > 1e-18 ? m3 / std::pow(m2, 1.5) : 0.0;
+    auto q = pf;
+    const auto k = (long) (q.size() * 99 / 100);
+    std::nth_element(q.begin(), q.begin() + k, q.end());
+    const double p99 = q[(size_t) k];
+    int active = 0;
+    for (double x : pf) active += x > 0.2 * p99;
+    o.active = (double) active / (double) pf.size();
+    return o;
+}
 
 inline std::vector<float> tempo_envelope(const std::vector<float>& mono, float log_gamma,
                                          double sr = 44100.0, float max_hz = 0.0f,
-                                         double* onset_skew = nullptr)
+                                         OnsetShape* shape = nullptr)
 {
     auto mag = stft_magnitudes(mono, kFftSize, kHop);
     if (max_hz > 0.0f && !mag.empty()) {
@@ -299,25 +347,7 @@ inline std::vector<float> tempo_envelope(const std::vector<float>& mono, float l
     if (log_gamma > 0.0f)
         for (auto& frame : mag)
             for (auto& m : frame) m = std::log1p(log_gamma * m);
-    if (onset_skew != nullptr && mag.size() > 8) {
-        // Skewness of the signed frame-to-frame change: attacks rise fast and
-        // decay slowly (positive skew); beating partials and frame ripple of a
-        // steady tone are symmetric (≈ 0). 35-04: 40 library tracks 0.29–4.9,
-        // steady triads −0.01, a sine 0.00.
-        std::vector<double> d;
-        for (size_t f = 1; f < mag.size(); ++f) {
-            double x = 0.0;
-            for (size_t b = 0; b < mag[f].size(); ++b) x += mag[f][b] - mag[f - 1][b];
-            d.push_back(x);
-        }
-        double m = 0.0;
-        for (double x : d) m += x;
-        m /= (double) d.size();
-        double m2 = 0.0, m3 = 0.0;
-        for (double x : d) { m2 += (x - m) * (x - m); m3 += (x - m) * (x - m) * (x - m); }
-        m2 /= (double) d.size(); m3 /= (double) d.size();
-        *onset_skew = m2 > 1e-18 ? m3 / std::pow(m2, 1.5) : 0.0;
-    }
+    if (shape != nullptr) *shape = onset_shape(mag);
     auto env = onset_envelope(mag);
     if (env.empty()) return env;
     const float mean = std::accumulate(env.begin(), env.end(), 0.0f) / (float) env.size();
@@ -332,11 +362,12 @@ inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, doubl
     if ((int) mono.size() < kFftSize * 4) return out;
     if (rms_dbfs(mono) < -60.0) return out;                       // R-22
 
-    double onset_skew = 0.0;
-    const auto env = tempo_envelope(mono, kTempoLogGamma, sr, kTempoMaxHz, &onset_skew);
+    OnsetShape shape;
+    const auto env = tempo_envelope(mono, kTempoLogGamma, sr, kTempoMaxHz, &shape);
     const int F = (int) env.size();
     if (F < 16) return out;
-    out.onset_skew = onset_skew;
+    out.onset_skew   = shape.skew;
+    out.onset_active = shape.active;
 
     const double fps    = sr / (double) kHop;
     const int    minLag = std::max(2, (int) std::floor(fps * 60.0 / 210.0));
@@ -372,7 +403,10 @@ inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, doubl
     const double rho = r[(size_t) lag];
     out.confidence = std::clamp((rho - 0.1) / 0.5, 0.0, 1.0);
     // Periodicity without attacks (beating partials, a steady tone) is not a
-    // tempo: confidence capped by the onset skew (35-04, deferred from 34.5-05).
+    // tempo (35-04, deferred from 34.5-05): confidence capped unless the flux
+    // is skewed (attack, then decay) or sparse (clicks).
+    const double attack = std::max(shape.skew / kTempoMinSkew, (kTempoMaxActive - shape.active) / 0.15);
+    out.confidence = std::min(out.confidence, std::clamp(attack, 0.0, 1.0));
     if (out.confidence <= 0.0) return out;                         // no periodicity
 
     // Refine: the peak near k·lag, largest k that still correlates.
@@ -937,52 +971,9 @@ vocal_presence_per_bar(const juce::AudioBuffer<float>& audio, double sr,
     return result;
 }
 
-// Section boundaries via simplified novelty function.
-// Detects structural transitions as peaks in |Δenergy| + |Δbrightness|.
-inline std::vector<int>
-section_boundaries(const std::vector<float>& energy,
-                   const std::vector<float>& brightness,
-                   int min_sep_bars = 4)
-{
-    const int N = (int) std::min(energy.size(), brightness.size());
-    if (N < 3) return {};
-
-    // Novelty = frame-to-frame change in energy + brightness
-    std::vector<float> novelty((size_t) N, 0.0f);
-    for (int i = 1; i < N; ++i) {
-        novelty[(size_t) i] = std::abs(energy[(size_t) i]     - energy[(size_t) (i - 1)])
-                            + std::abs(brightness[(size_t) i] - brightness[(size_t) (i - 1)]);
-    }
-
-    // 3-point moving average to reduce jitter
-    std::vector<float> smooth = novelty;
-    for (int i = 1; i < N - 1; ++i)
-        smooth[(size_t) i] = (novelty[(size_t) (i - 1)] + novelty[(size_t) i]
-                              + novelty[(size_t) (i + 1)]) / 3.0f;
-
-    // Threshold: only peaks above mean * 1.2
-    float mean = 0.0f;
-    for (float v : smooth) mean += v;
-    mean /= (float) N;
-    const float threshold = mean * 1.2f;
-
-    // Peak pick with minimum separation
-    std::vector<int> bounds;
-    int last = -1000;
-    for (int i = 1; i < N - 1; ++i) {
-        if (smooth[(size_t) i] > threshold
-            && smooth[(size_t) i] > smooth[(size_t) (i - 1)]
-            && smooth[(size_t) i] > smooth[(size_t) (i + 1)]
-            && (i - last) >= min_sep_bars)
-        {
-            bounds.push_back(i);
-            last = i;
-        }
-    }
-    return bounds;
-}
-
 // auto_detect_cues — derive named CuePoints from section_boundaries + energy_peaks.
+// analyze_structure uses it; analyze_mix replaces these with cues named from
+// the section labels (35-04, section_cues in NativeStructure.h).
 // Naming heuristic:
 //   first boundary  → "intro_end"
 //   last boundary   → "outro_start"

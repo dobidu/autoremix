@@ -36,6 +36,12 @@ Scratch tools (not run by ctest):
 # (cached as WAV next to list.tsv). --time prints the stage-1 analysis cost.
 ./build-release/tests/scratch/key_eval list.tsv [htdemucs.onnx N]
 ./build-release/tests/scratch/key_eval --time song.flac
+# Listening check for sections: <out>/<name>_sections.wav (the song with a short tone
+# at each section start, pitched by label) and the section table for stage 1 and, with
+# a model, stage 2 (Demucs stems cached in <out>/<name>_stems/).
+./build-release/tests/scratch/section_overlay out_dir song.flac [htdemucs.onnx]
+# Tempo, confidence, onset skew and active-frame share per file of a list.
+./build-release/tests/scratch/section_overlay --tempo list.tsv
 ```
 
 ## 2. Release bundle check

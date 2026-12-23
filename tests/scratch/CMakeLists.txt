@@ -107,3 +107,29 @@ target_compile_definitions(key_eval PRIVATE
   JUCE_WEB_BROWSER=0
   JUCE_STANDALONE_APPLICATION=1
 )
+
+# Section check on real music (plan 35-04). Not a test.
+add_executable(section_overlay section_overlay.cpp)
+target_include_directories(section_overlay PRIVATE
+  ${CMAKE_SOURCE_DIR}/plugin/include
+  ${CMAKE_SOURCE_DIR}/submodules/JUCE/modules
+)
+target_link_libraries(section_overlay PRIVATE
+  nlohmann_json::nlohmann_json
+  juce::juce_audio_basics
+  juce::juce_audio_formats
+  juce::juce_core
+  juce::juce_dsp
+  juce::juce_events
+  rubberband
+  onnxruntime
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_warning_flags
+)
+target_compile_features(section_overlay PRIVATE cxx_std_20)
+target_compile_definitions(section_overlay PRIVATE
+  JUCE_USE_MP3AUDIOFORMAT=1
+  JUCE_USE_CURL=0
+  JUCE_WEB_BROWSER=0
+  JUCE_STANDALONE_APPLICATION=1
+)

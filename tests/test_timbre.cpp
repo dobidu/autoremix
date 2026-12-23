@@ -147,9 +147,9 @@ TEST_CASE("AN-06/AN-05: stage 2 fills the stem key and the vocal curve", "[timbr
     CHECK_FALSE(a.mix_key.empty());
 }
 
-TEST_CASE("AN-05: TrackAnalysis v3 round-trips the harmony and timbre fields", "[timbre][analysis-model]")
+TEST_CASE("AN-05: TrackAnalysis round-trips the harmony and timbre fields", "[timbre][analysis-model]")
 {
-    CHECK(an::kAnalysisVersion == 3);
+    CHECK(an::kAnalysisVersion >= 3);
     const double sr = 44100.0;
     const auto v = vocal_scene(sr);
     auto a = an::analyze_mix(v.mix, sr);

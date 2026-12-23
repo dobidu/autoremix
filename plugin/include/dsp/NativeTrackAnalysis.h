@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <array>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,7 +28,7 @@ namespace autoremix::dsp::analysis {
 
 /** Bump when the analysis changes: cached results of another version are
  *  ignored and computed again. */
-inline constexpr int kAnalysisVersion = 3;   // 2: rhythm (35-02), 3: harmony + timbre (35-03)
+inline constexpr int kAnalysisVersion = 4;   // 2: rhythm (35-02), 3: harmony + timbre (35-03), 4: sections (35-04)
 
 struct TrackAnalysis {
     int    analysis_version = kAnalysisVersion;
@@ -70,7 +72,9 @@ struct TrackAnalysis {
     } curves;
     std::string vocal_source = "mix";   // where structure.vocal_presence_per_bar comes from: mix | stems
 
-    // Sections (35-04): stage 1 labels from the mix curves; stage 2 labels from the stems.
+    // Sections (35-04) on structure.bar_times: boundaries from self-similarity
+    // of the mix; stage 1 labels from the curves above, stage 2 labels from
+    // the stems' energy shares (same boundaries). Auto cues follow `sections`.
     std::vector<Section> sections, stem_sections;
 
     loudness::Loudness loudness;
@@ -79,6 +83,56 @@ struct TrackAnalysis {
 
     bool valid() const { return duration_sec > 0.0; }
 };
+
+/** The SongStructure's sections as a Segmentation (first start = bar 0). */
+inline Segmentation segmentation_of(const SongStructure& s)
+{
+    Segmentation g;
+    g.starts.push_back(0);
+    g.confidence.push_back(1.0f);
+    for (size_t i = 0; i < s.section_boundaries.size(); ++i) {
+        g.starts.push_back(s.section_boundaries[i]);
+        g.confidence.push_back(i < s.section_confidence.size() ? s.section_confidence[i] : 0.0f);
+    }
+    g.group = s.section_group;
+    g.group.resize(g.starts.size(), 0);
+    return g;
+}
+
+inline LabelInputs label_inputs_of(const TrackAnalysis& a)
+{
+    LabelInputs in;
+    in.energy        = a.curves.energy;
+    in.percussive    = a.curves.percussive;
+    in.low           = a.curves.low;
+    in.onset_density = a.curves.onset_density;
+    return in;
+}
+
+/** Each stem's share of the four stems' power, per bar of `bars`. */
+inline std::array<std::vector<float>, 4>
+stem_shares_per_bar(const std::array<const juce::AudioBuffer<float>*, 4>& stems, double sr,
+                    const std::vector<double>& bars)
+{
+    std::array<std::vector<float>, 4> out;
+    int n = std::numeric_limits<int>::max();
+    for (const auto* b : stems) n = std::min(n, b->getNumSamples());
+    for (auto& v : out) v.assign(bars.size(), 0.0f);
+    for (size_t i = 0; i < bars.size(); ++i) {
+        const int s = std::clamp((int) (bars[i] * sr), 0, n);
+        const int e = std::clamp(i + 1 < bars.size() ? (int) (bars[i + 1] * sr) : n, s, n);
+        std::array<double, 4> p{};
+        for (size_t k = 0; k < 4; ++k)
+            for (int c = 0; c < stems[k]->getNumChannels(); ++c) {
+                const float* x = stems[k]->getReadPointer(c);
+                for (int j = s; j < e; ++j) p[k] += (double) x[j] * x[j];
+            }
+        const double t = p[0] + p[1] + p[2] + p[3];
+        if (t > 1e-12)
+            for (size_t k = 0; k < 4; ++k) out[k][i] = (float) (p[k] / t);
+    }
+    return out;
+}
 
 /** Stage-1 analysis of a decoded mix (any channel count; ≤ 2 used for loudness). */
 inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double sr,
@@ -131,6 +185,8 @@ inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double s
     c.onset_density = std::move(energy.onset_density);
     c.energy = std::move(energy.score);
     c.vocal_presence_mix = a.structure.vocal_presence_per_bar;
+    a.sections = label_sections(segmentation_of(a.structure), a.structure.num_bars, label_inputs_of(a));
+    a.structure.cue_points = section_cues(a.sections, bars);
     return a;
 }
 
@@ -188,6 +244,14 @@ inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& 
 
     a.structure.vocal_presence_per_bar = vocal_presence_from_stem(vocals, mix, sr, a.structure.bar_times);
     a.vocal_source = "stems";
+
+    // Sections relabelled from the stems (35-04); boundaries and cues stay.
+    const auto shares = stem_shares_per_bar({ &vocals, &drums, &bass, &other }, sr, a.structure.bar_times);
+    auto in = label_inputs_of(a);
+    in.vocals = shares[0];
+    in.drums  = shares[1];
+    in.bass   = shares[2];
+    a.stem_sections = label_sections(segmentation_of(a.structure), a.structure.num_bars, in);
 }
 
 inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }
@@ -229,6 +293,14 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
 {
     using json_detail::num;
     const auto& s = a.structure;
+    auto sections = [](const std::vector<Section>& v) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& x : v)
+            arr.push_back({ { "start_bar", x.start_bar }, { "end_bar", x.end_bar }, { "label", x.label },
+                            { "group", x.group }, { "boundary_confidence", x.boundary_confidence },
+                            { "label_confidence", x.label_confidence } });
+        return arr;
+    };
     nlohmann::json cues = nlohmann::json::array();
     for (const auto& c : s.cue_points)
         cues.push_back({ { "name", c.name }, { "position_sec", c.position_sec },
@@ -257,6 +329,8 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
             { "energy", a.curves.energy },
             { "vocal_presence_mix", a.curves.vocal_presence_mix },
             { "vocal_source", a.vocal_source } } },
+        { "sections", sections(a.sections) },
+        { "stem_sections", sections(a.stem_sections) },
         { "loudness", { { "integrated_lufs", num(a.loudness.integrated_lufs) },
                         { "short_term_max", num(a.loudness.short_term_max) },
                         { "lra_lu", num(a.loudness.lra_lu) },
@@ -269,6 +343,8 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
             { "brightness_per_bar", s.brightness_per_bar },
             { "vocal_presence_per_bar", s.vocal_presence_per_bar },
             { "section_boundaries", s.section_boundaries },
+            { "section_confidence", s.section_confidence },
+            { "section_group", s.section_group },
             { "cue_points", cues },
             { "duration_seconds", s.duration_seconds }, { "num_bars", s.num_bars } } },
     };
@@ -317,6 +393,22 @@ inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
         a.curves.energy        = vec<float>(cv, "energy");
         a.curves.vocal_presence_mix = vec<float>(cv, "vocal_presence_mix");
         a.vocal_source = cv.at("vocal_source").get<std::string>();
+        auto read_sections = [](const nlohmann::json& arr) {
+            std::vector<Section> v;
+            for (const auto& x : arr) {
+                Section sec;
+                sec.start_bar = x.at("start_bar").get<int>();
+                sec.end_bar   = x.at("end_bar").get<int>();
+                sec.label     = x.at("label").get<std::string>();
+                sec.group     = x.at("group").get<int>();
+                sec.boundary_confidence = x.at("boundary_confidence").get<float>();
+                sec.label_confidence    = x.at("label_confidence").get<float>();
+                v.push_back(std::move(sec));
+            }
+            return v;
+        };
+        a.sections      = read_sections(j.at("sections"));
+        a.stem_sections = read_sections(j.at("stem_sections"));
         const auto& l = j.at("loudness");
         a.loudness.integrated_lufs  = num(l, "integrated_lufs");
         a.loudness.short_term_max   = num(l, "short_term_max");
@@ -335,6 +427,8 @@ inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
         o.brightness_per_bar     = vec<float>(s, "brightness_per_bar");
         o.vocal_presence_per_bar = vec<float>(s, "vocal_presence_per_bar");
         o.section_boundaries     = vec<int>(s, "section_boundaries");
+        o.section_confidence     = vec<float>(s, "section_confidence");
+        o.section_group          = vec<int>(s, "section_group");
         o.duration_seconds       = s.at("duration_seconds").get<double>();
         o.num_bars               = s.at("num_bars").get<int>();
         for (const auto& c : s.at("cue_points")) {

@@ -81,3 +81,29 @@ target_compile_definitions(beat_overlay PRIVATE
   JUCE_WEB_BROWSER=0
   JUCE_STANDALONE_APPLICATION=1
 )
+
+# Key accuracy on real music (plan 35-03). Not a test.
+add_executable(key_eval key_eval.cpp)
+target_include_directories(key_eval PRIVATE
+  ${CMAKE_SOURCE_DIR}/plugin/include
+  ${CMAKE_SOURCE_DIR}/submodules/JUCE/modules
+)
+target_link_libraries(key_eval PRIVATE
+  nlohmann_json::nlohmann_json
+  juce::juce_audio_basics
+  juce::juce_audio_formats
+  juce::juce_core
+  juce::juce_dsp
+  juce::juce_events
+  rubberband
+  onnxruntime
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_warning_flags
+)
+target_compile_features(key_eval PRIVATE cxx_std_20)
+target_compile_definitions(key_eval PRIVATE
+  JUCE_USE_MP3AUDIOFORMAT=1
+  JUCE_USE_CURL=0
+  JUCE_WEB_BROWSER=0
+  JUCE_STANDALONE_APPLICATION=1
+)

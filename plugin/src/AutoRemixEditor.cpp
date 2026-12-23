@@ -612,10 +612,12 @@ void AutoRemixAudioProcessorEditor::applyRefinedAnalysis(
 {
     if (!a || hash.empty()) return;
     if (hash == ctx_.stamp_b.sha256 && hash != ctx_.stamp.sha256) {
+        ctx_.detected_key_b = juce::String(a->key);            // stage 2 key (35-03)
         ctx_.analysis_b = std::move(a);
         return;
     }
     if (hash != ctx_.stamp.sha256) return;                     // another file took over
+    ctx_.detected_key   = juce::String(a->key);
     ctx_.analysis       = a;
     ctx_.song_structure = a->structure;
     ScreenEmpty::mergeCues(ctx_);

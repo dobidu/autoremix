@@ -122,6 +122,8 @@ TEST_CASE("AN-06/AN-05: stage 2 fills the stem key and the vocal curve", "[timbr
     auto a = an::analyze_mix(v.mix, sr);
     REQUIRE(a.valid());
     CHECK(a.vocal_source == "mix");
+    CHECK(a.key_source == "mix");
+    CHECK(a.mix_key == a.key);
     const auto stage1_vocals = a.structure.vocal_presence_per_bar;
     CHECK(a.curves.vocal_presence_mix == stage1_vocals);
     CHECK(a.curves.low.size() == a.structure.bar_times.size());
@@ -138,6 +140,11 @@ TEST_CASE("AN-06/AN-05: stage 2 fills the stem key and the vocal curve", "[timbr
     INFO("stem key " << a.stem_key);
     CHECK(an::wheel_of(a.stem_key).number == an::wheel_of("C").number);
     CHECK(a.stem_key_confidence > 0.0);
+    CHECK(a.key == a.stem_key);                                  // the stems' key replaces the mix's
+    CHECK(a.key_source == "stems");
+    CHECK(a.structure.key == a.key);
+    CHECK(a.key_wheel == an::wheel_of(a.key).number);
+    CHECK_FALSE(a.mix_key.empty());
 }
 
 TEST_CASE("AN-05: TrackAnalysis v3 round-trips the harmony and timbre fields", "[timbre][analysis-model]")
@@ -155,6 +162,9 @@ TEST_CASE("AN-05: TrackAnalysis v3 round-trips the harmony and timbre fields", "
     CHECK(b->key_minor == a.key_minor);
     CHECK(b->stem_key == a.stem_key);
     CHECK(b->stem_key_confidence == a.stem_key_confidence);
+    CHECK(b->mix_key == a.mix_key);
+    CHECK(b->mix_key_confidence == a.mix_key_confidence);
+    CHECK(b->key_source == a.key_source);
     CHECK(b->vocal_source == a.vocal_source);
     CHECK(b->curves.low == a.curves.low);
     CHECK(b->curves.mid == a.curves.mid);

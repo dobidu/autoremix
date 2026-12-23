@@ -231,8 +231,8 @@ inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const 
     return out;
 }
 
-/** Stage 2 (35-02): after separation, adds bar 1 as the drums and bass stems
- *  see it to the cached analysis of `stems.source_hash` and stores it. Returns the
+/** Stage 2 (35-02/03): after separation, adds bar 1 as the drums and bass stems
+ *  see it, the stems' key and the vocal-stem presence curve to the cached analysis of `stems.source_hash` and stores it. Returns the
  *  refined analysis (or the cached one if it is already stage 2), or null when
  *  there is nothing to refine (no hash, no cached analysis, unreadable stems). */
 inline std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis>
@@ -249,10 +249,16 @@ refine_cached_analysis(juce::AudioFormatManager& fmt, const autoremix::StemPaths
     auto [drums, sr] = load(stems.drums);
     if (is_cancelled(cancel)) return nullptr;
     auto [bass, sr_b] = load(stems.bass);
-    if (is_cancelled(cancel) || sr <= 0.0 || sr_b != sr || drums.getNumSamples() == 0
-        || bass.getNumSamples() != drums.getNumSamples())
+    if (is_cancelled(cancel)) return nullptr;
+    auto [vocals, sr_v] = load(stems.vocals);
+    if (is_cancelled(cancel)) return nullptr;
+    auto [other, sr_o] = load(stems.other);
+    if (is_cancelled(cancel) || sr <= 0.0 || sr_b != sr || sr_v != sr || sr_o != sr
+        || drums.getNumSamples() == 0)
         return nullptr;
-    an::refine_with_stems(*a, drums, bass, sr);
+    for (const auto* b : { &bass, &vocals, &other })
+        if (b->getNumSamples() != drums.getNumSamples()) return nullptr;
+    an::refine_with_stems(*a, vocals, drums, bass, other, sr);
     if (is_cancelled(cancel)) return nullptr;
     const auto r = cache.store(stems.source_hash, *a);
     if (r.failed()) juce::Logger::writeToLog("AutoRemix: analysis cache: " + r.getErrorMessage());

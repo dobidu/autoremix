@@ -359,6 +359,8 @@ TEST_CASE("AN-03: after separation the cached analysis records the stems' bar 1,
     CHECK(std::abs(refined->stem_downbeat_sec - sig.downbeats[0]) <= 0.030);
     CHECK(refined->structure.bar_times == first.analysis->structure.bar_times);
     CHECK_FALSE(refined->stem_key.empty());                      // 35-03: key from the stems
+    CHECK(refined->key == refined->stem_key);
+    CHECK(refined->key_source == "stems");
     CHECK(refined->vocal_source == "stems");                     // 35-03: vocal curve from the stem
     for (float p : refined->structure.vocal_presence_per_bar) CHECK(p < 0.1f);   // silent vocal stem
 

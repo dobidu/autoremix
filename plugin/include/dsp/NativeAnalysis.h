@@ -10,8 +10,7 @@
 //   detect_onsets        (replaces librosa.onset.onset_detect)
 //   detect_bars          (every Nth beat — port of analysis.detect_bars)
 //   detect_energy_gates  (RMS-threshold gating — port of analysis.detect_energy_gates)
-//   estimate_key         (Krumhansl-Schmuckler + confidence; "" = unknown)
-//   detect_key           (key name only)
+//   estimate_key, detect_key: NativeHarmony.h (included at the end)
 //   semitone_delta       (shortest signed shift; relative/parallel keys = 0)
 //   integrated_loudness  (ITU-R BS.1770-4, K-weighting for any sample rate,
 //                         gating on mean-square power)
@@ -535,102 +534,7 @@ detect_bars(const juce::AudioBuffer<float>& audio, double sr,
 // Public API — tonal
 // ───────────────────────────────────────────────────────────────────────────
 
-// Chroma for key detection (R-34): a 16384-point FFT (hop 4096) resolves
-// semitones down to ≈55 Hz; only 55–2000 Hz contributes. Returns an L1-
-// normalised 12-bin vector, all zeros for silence.
-inline std::array<float, 12>
-chroma_vector(const juce::AudioBuffer<float>& audio, double sr)
-{
-    constexpr int kChromaFft = 16384, kChromaHop = 4096;
-    auto mono = to_mono(audio);
-    std::array<float, 12> chroma{};
-    if ((int) mono.size() < kChromaFft) return chroma;
-
-    auto mag = stft_magnitudes(mono, kChromaFft, kChromaHop);
-    if (mag.empty()) return chroma;
-
-    const int bins = (int) mag[0].size();
-    std::vector<int> binToPc((size_t) bins, -1);
-    for (int b = 1; b < bins; ++b) {
-        const double freq = (double) b * sr / (double) kChromaFft;
-        if (freq < 55.0 || freq > 2000.0) continue;
-        const double midi = 69.0 + 12.0 * std::log2(freq / 440.0);
-        binToPc[(size_t) b] = ((int) std::lround(midi) % 12 + 12) % 12;
-    }
-
-    for (const auto& frame : mag)
-        for (int b = 1; b < bins; ++b)
-            if (const int pc = binToPc[(size_t) b]; pc >= 0)
-                chroma[(size_t) pc] += frame[(size_t) b] * frame[(size_t) b];   // energy
-
-    float sum = 0.0f;
-    for (float v : chroma) sum += v;
-    if (sum > 1e-9f)
-        for (auto& v : chroma) v /= sum;
-    return chroma;
-}
-
-struct KeyEstimate {
-    std::string key;           // "C", "Am", ... ; empty = unknown
-    double      confidence = 0.0;   // 0..1
-    double      tuning_cents = 0.0; // deviation of the pitch grid from A = 440 Hz
-};
-
-/** Krumhansl-Schmuckler key estimate with an energy gate (silence → no key)
- *  and a confidence: the margin between the best key and the best different
- *  key, scaled to 0..1. */
-inline KeyEstimate estimate_key(const juce::AudioBuffer<float>& audio, double sr)
-{
-    KeyEstimate out;
-    if (rms_dbfs(to_mono(audio)) < -60.0) return out;
-
-    const auto chroma = chroma_vector(audio, sr);
-    float total = 0.0f;
-    for (float v : chroma) total += v;
-    if (total <= 0.0f) return out;
-
-    auto correlate = [](const std::array<float, 12>& a, const std::array<float, 12>& b) {
-        float ma = 0.0f, mb = 0.0f;
-        for (size_t i = 0; i < 12; ++i) { ma += a[i]; mb += b[i]; }
-        ma /= 12.0f; mb /= 12.0f;
-        float num = 0.0f, da = 0.0f, db = 0.0f;
-        for (size_t i = 0; i < 12; ++i) {
-            const float x = a[i] - ma, y = b[i] - mb;
-            num += x * y; da += x * x; db += y * y;
-        }
-        const float den = std::sqrt(da * db);
-        return den > 1e-9f ? num / den : -1.0f;
-    };
-
-    float best = -2.0f, second = -2.0f;
-    std::string bestKey;
-    for (int root = 0; root < 12; ++root) {
-        std::array<float, 12> maj{}, min{};
-        for (int i = 0; i < 12; ++i) {
-            maj[(size_t) ((i + root) % 12)] = kMajorProfile[(size_t) i];
-            min[(size_t) ((i + root) % 12)] = kMinorProfile[(size_t) i];
-        }
-        const std::pair<float, std::string> cands[2] = {
-            { correlate(chroma, maj), kNoteNames[(size_t) root] },
-            { correlate(chroma, min), std::string(kNoteNames[(size_t) root]) + "m" } };
-        for (const auto& [c, name] : cands) {
-            if (c > best) { second = best; best = c; bestKey = name; }
-            else if (c > second) { second = c; }
-        }
-    }
-    if (best <= 0.0f) return out;
-    out.key        = bestKey;
-    out.confidence = std::clamp((double) (best - second) / 0.2, 0.0, 1.0);
-    if (out.confidence <= 0.0) out.confidence = 0.01;              // a tie is still a key
-    return out;
-}
-
-/** Key name for the engines and the UI ("" when unknown). */
-inline std::string
-detect_key(const juce::AudioBuffer<float>& audio, double sr)
-{
-    return estimate_key(audio, sr).key;
-}
+// estimate_key / detect_key and the key profiles: NativeHarmony.h (35-03).
 
 /** Root pitch class (0..11) and mode of a key name such as "C", "F#m",
  *  "Bb", "A#m". Accepts sharp and flat spellings. Returns false if unknown. */

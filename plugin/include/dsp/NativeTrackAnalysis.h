@@ -15,6 +15,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -25,7 +26,7 @@ namespace autoremix::dsp::analysis {
 
 /** Bump when the analysis changes: cached results of another version are
  *  ignored and computed again. */
-inline constexpr int kAnalysisVersion = 2;   // 2: rhythm (35-02)
+inline constexpr int kAnalysisVersion = 3;   // 2: rhythm (35-02), 3: harmony + timbre (35-03)
 
 struct TrackAnalysis {
     int    analysis_version = kAnalysisVersion;
@@ -50,9 +51,14 @@ struct TrackAnalysis {
     double tuning_cents     = 0.0;
     int    key_wheel        = 0;        // 1..12 on the wheel of fifths, 0 = unknown
     bool   key_minor        = false;
-    // Stage 2: key of the vocals + other + bass stems (drums left out).
+    // Stage 2: key of the vocals + other + bass stems (drums left out). It
+    // replaces `key` (35-03 key_eval: 0.604 → 0.692 on 25 tracks); the mix's
+    // estimate stays in mix_key.
     std::string stem_key;
     double stem_key_confidence = 0.0;
+    std::string mix_key;
+    double mix_key_confidence  = 0.0;
+    std::string key_source = "mix";     // where `key` comes from: mix | stems
 
     // Per-bar timbre curves (35-03), on structure.bar_times.
     struct Curves {
@@ -99,10 +105,29 @@ inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double s
     const auto key = estimate_key(mono, sr);
     a.key            = key.key;
     a.key_confidence = key.confidence;
+    a.tuning_cents   = key.tuning_cents;
+    const auto wheel = wheel_of(a.key);
+    a.key_wheel = wheel.number;
+    a.key_minor = wheel.minor;
+    a.mix_key            = a.key;
+    a.mix_key_confidence = a.key_confidence;
     if (stop()) return a;
     a.loudness = loudness::measure(audio, sr);
     if (stop()) return a;
     a.structure = analyze_structure(mono, sr, rhythm);
+    if (stop()) return a;
+    const auto& bars = a.structure.bar_times;
+    auto& c = a.curves;
+    auto [balance, percussive] = balance_and_percussive(mono, sr, bars);
+    c.low = balance.low; c.mid = balance.mid; c.high = balance.high;
+    c.low_mean = balance.low_mean; c.mid_mean = balance.mid_mean; c.high_mean = balance.high_mean;
+    c.percussive = std::move(percussive);
+    if (stop()) return a;
+    auto energy = energy_curve(audio, sr, bars);
+    c.energy_db = std::move(energy.db);
+    c.onset_density = std::move(energy.onset_density);
+    c.energy = std::move(energy.score);
+    c.vocal_presence_mix = a.structure.vocal_presence_per_bar;
     return a;
 }
 
@@ -121,14 +146,45 @@ inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& 
     a.stem_downbeat_confidence = d.confidence;
 }
 
-/** Stage 2 (35-03): bar 1 from drums + bass (recorded), key from vocals + other +
- *  bass, vocal presence from the vocal stem. RED STAGE: downbeat only. */
+/** Stage 2 (35-03), all four stems (same length and timeline as the mix):
+ *  bar 1 from drums + bass (recorded only, as above); the key of vocals +
+ *  other + bass, drums left out, which becomes the key; vocal presence per bar
+ *  from the vocal stem, which replaces the mix heuristic in the SongStructure
+ *  (the mix heuristic stays in curves.vocal_presence_mix). */
 inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& vocals,
                               const juce::AudioBuffer<float>& drums, const juce::AudioBuffer<float>& bass,
                               const juce::AudioBuffer<float>& other, double sr)
 {
-    juce::ignoreUnused(vocals, other);
     refine_with_stems(a, drums, bass, sr);
+    const int n = std::min({ vocals.getNumSamples(), drums.getNumSamples(), bass.getNumSamples(),
+                             other.getNumSamples() });
+    const int ch = std::min({ vocals.getNumChannels(), drums.getNumChannels(), bass.getNumChannels(),
+                              other.getNumChannels() });
+    if (n == 0 || ch == 0) return;
+
+    juce::AudioBuffer<float> tonal(ch, n), mix(ch, n);
+    for (int c = 0; c < ch; ++c) {
+        tonal.copyFrom(c, 0, vocals, c, 0, n);
+        tonal.addFrom(c, 0, other, c, 0, n);
+        tonal.addFrom(c, 0, bass, c, 0, n);
+        mix.copyFrom(c, 0, tonal, c, 0, n);
+        mix.addFrom(c, 0, drums, c, 0, n);
+    }
+    const auto k = estimate_key(tonal, sr, stem_key_options());
+    a.stem_key            = k.key;
+    a.stem_key_confidence = k.confidence;
+    if (!k.key.empty()) {
+        a.key            = k.key;
+        a.key_confidence = k.confidence;
+        const auto wheel = wheel_of(k.key);
+        a.key_wheel = wheel.number;
+        a.key_minor = wheel.minor;
+        a.structure.key = k.key;
+        a.key_source = "stems";
+    }
+
+    a.structure.vocal_presence_per_bar = vocal_presence_from_stem(vocals, mix, sr, a.structure.bar_times);
+    a.vocal_source = "stems";
 }
 
 inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }
@@ -185,7 +241,19 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
         { "downbeat", { { "confidence", a.downbeat_confidence },
                         { "stems_sec", a.stem_downbeat_sec },
                         { "stems_confidence", a.stem_downbeat_confidence } } },
-        { "key", { { "name", a.key }, { "confidence", a.key_confidence } } },
+        { "key", { { "name", a.key }, { "confidence", a.key_confidence },
+                   { "tuning_cents", a.tuning_cents }, { "wheel", a.key_wheel }, { "minor", a.key_minor },
+                   { "stems_name", a.stem_key }, { "stems_confidence", a.stem_key_confidence },
+                   { "mix_name", a.mix_key }, { "mix_confidence", a.mix_key_confidence },
+                   { "source", a.key_source } } },
+        { "curves", {
+            { "low", a.curves.low }, { "mid", a.curves.mid }, { "high", a.curves.high },
+            { "low_mean", a.curves.low_mean }, { "mid_mean", a.curves.mid_mean }, { "high_mean", a.curves.high_mean },
+            { "percussive", a.curves.percussive },
+            { "energy_db", a.curves.energy_db }, { "onset_density", a.curves.onset_density },
+            { "energy", a.curves.energy },
+            { "vocal_presence_mix", a.curves.vocal_presence_mix },
+            { "vocal_source", a.vocal_source } } },
         { "loudness", { { "integrated_lufs", num(a.loudness.integrated_lufs) },
                         { "short_term_max", num(a.loudness.short_term_max) },
                         { "lra_lu", num(a.loudness.lra_lu) },
@@ -225,6 +293,27 @@ inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
         a.stem_downbeat_confidence = j.at("downbeat").at("stems_confidence").get<double>();
         a.key              = j.at("key").at("name").get<std::string>();
         a.key_confidence   = j.at("key").at("confidence").get<double>();
+        a.tuning_cents     = j.at("key").at("tuning_cents").get<double>();
+        a.key_wheel        = j.at("key").at("wheel").get<int>();
+        a.key_minor        = j.at("key").at("minor").get<bool>();
+        a.stem_key            = j.at("key").at("stems_name").get<std::string>();
+        a.stem_key_confidence = j.at("key").at("stems_confidence").get<double>();
+        a.mix_key             = j.at("key").at("mix_name").get<std::string>();
+        a.mix_key_confidence  = j.at("key").at("mix_confidence").get<double>();
+        a.key_source          = j.at("key").at("source").get<std::string>();
+        const auto& cv = j.at("curves");
+        a.curves.low       = vec<float>(cv, "low");
+        a.curves.mid       = vec<float>(cv, "mid");
+        a.curves.high      = vec<float>(cv, "high");
+        a.curves.low_mean  = cv.at("low_mean").get<double>();
+        a.curves.mid_mean  = cv.at("mid_mean").get<double>();
+        a.curves.high_mean = cv.at("high_mean").get<double>();
+        a.curves.percussive    = vec<float>(cv, "percussive");
+        a.curves.energy_db     = vec<float>(cv, "energy_db");
+        a.curves.onset_density = vec<float>(cv, "onset_density");
+        a.curves.energy        = vec<float>(cv, "energy");
+        a.curves.vocal_presence_mix = vec<float>(cv, "vocal_presence_mix");
+        a.vocal_source = cv.at("vocal_source").get<std::string>();
         const auto& l = j.at("loudness");
         a.loudness.integrated_lufs  = num(l, "integrated_lufs");
         a.loudness.short_term_max   = num(l, "short_term_max");

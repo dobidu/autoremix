@@ -30,6 +30,12 @@ Scratch tools (not run by ctest):
 # Listening check for beats and bar 1: <out>/<name>_stage1.wav and _stage2.wav, the
 # first 120 s with a click on every beat and a high click on bar 1 ("-" skips Demucs)
 ./build-release/tests/scratch/beat_overlay out_dir htdemucs.onnx song1.flac song2.mp3 ...
+# Key accuracy against reference keys (MIREX weighted score per estimator variant).
+# list.tsv: "<audio path>\t<key>" per line; key as "Am"/"F#" or wheel notation "8A".
+# With a model, the first N files are also scored on vocals + other + bass stems
+# (cached as WAV next to list.tsv). --time prints the stage-1 analysis cost.
+./build-release/tests/scratch/key_eval list.tsv [htdemucs.onnx N]
+./build-release/tests/scratch/key_eval --time song.flac
 ```
 
 ## 2. Release bundle check

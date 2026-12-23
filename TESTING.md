@@ -27,6 +27,9 @@ Scratch tools (not run by ctest):
 ```bash
 ./build-debug/tests/scratch/preset_smoke                      # every built-in preset renders
 ./build-debug/tests/scratch/demucs_smoke in.wav htdemucs.onnx # real Demucs on a 44.1 kHz WAV
+# Listening check for beats and bar 1: <out>/<name>_stage1.wav and _stage2.wav, the
+# first 120 s with a click on every beat and a high click on bar 1 ("-" skips Demucs)
+./build-release/tests/scratch/beat_overlay out_dir htdemucs.onnx song1.flac song2.mp3 ...
 ```
 
 ## 2. Release bundle check

@@ -217,7 +217,7 @@ TEST_CASE("AN-02: the tempo estimate names the other octave", "[rhythm][AN-02]")
 
 // ── Model, stage 2, JSON ────────────────────────────────────────────────────
 
-TEST_CASE("AN-03: the track analysis carries meter and downbeat; stage 2 refines it", "[rhythm][analysis-model][stage2]")
+TEST_CASE("AN-03: the track analysis carries meter and downbeat; stage 2 records the stems' bar 1", "[rhythm][analysis-model][stage2]")
 {
     const double sr = 44100.0;
     BarSpec spec;
@@ -228,15 +228,14 @@ TEST_CASE("AN-03: the track analysis carries meter and downbeat; stage 2 refines
     auto a = an::analyze_mix(sig.mix, sr);
     CHECK(a.stage == 1);
     CHECK(a.beats_per_bar == 4);
+    CHECK(a.stem_downbeat_sec < 0.0);
+    const auto bars_before = a.structure.bar_times;
 
-    an::refine_with_stems(a, sig.mix, sig.drums, sig.bass, sr);
+    an::refine_with_stems(a, sig.drums, sig.bass, sr);
     CHECK(a.stage == 2);
-    REQUIRE_FALSE(a.structure.bar_times.empty());
-    CHECK(std::abs(a.structure.bar_times[0] - sig.downbeats[0]) <= 0.030);
-    CHECK(a.downbeat_confidence > 0.5);
-    CHECK(a.structure.phrase_times.front() == a.structure.bar_times.front());
-    CHECK(a.structure.num_bars == (int) a.structure.bar_times.size());
-    CHECK(a.structure.energy_per_bar.size() == a.structure.bar_times.size());
+    CHECK(std::abs(a.stem_downbeat_sec - sig.downbeats[0]) <= 0.030);
+    CHECK(a.stem_downbeat_confidence > 0.5);
+    CHECK(a.structure.bar_times == bars_before);        // recorded only (listening check, 35-02)
 }
 
 TEST_CASE("AN-03: rhythm fields survive JSON; older analyses are recomputed", "[rhythm][analysis-model]")
@@ -247,6 +246,8 @@ TEST_CASE("AN-03: rhythm fields survive JSON; older analyses are recomputed", "[
     spec.kick_every_beat = false;
     auto a = an::analyze_mix(bar_pattern(spec, sr).mix, sr);
     a.stage = 2;
+    a.stem_downbeat_sec = 1.25;
+    a.stem_downbeat_confidence = 0.75;
     const auto b = an::from_json(nlohmann::json::parse(an::to_json(a).dump()));
     REQUIRE(b.has_value());
     CHECK(b->stage == 2);
@@ -255,6 +256,8 @@ TEST_CASE("AN-03: rhythm fields survive JSON; older analyses are recomputed", "[
     CHECK(b->downbeat_confidence == a.downbeat_confidence);
     CHECK(b->tempo_alt_bpm == a.tempo_alt_bpm);
     CHECK(b->tempo_alt_score == a.tempo_alt_score);
+    CHECK(b->stem_downbeat_sec == a.stem_downbeat_sec);
+    CHECK(b->stem_downbeat_confidence == a.stem_downbeat_confidence);
 
     CHECK(an::kAnalysisVersion >= 2);
     auto v1 = an::to_json(a);

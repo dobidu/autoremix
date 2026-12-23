@@ -799,9 +799,9 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
                 (const std::filesystem::path& in, const std::filesystem::path& out,
                  const std::string& sep_id, const autoremix::jobs::CancelToken& token) {
                     auto stems = autoremix::jobs::separate_cached(*fmt, in, out, sep_id, token, ev);
-                    // Stage 2 (35-02): refine the analysis from the drums and bass stems.
+                    // Stage 2 (35-02): bar 1 as the drums and bass stems see it.
                     if (stems.valid && !autoremix::jobs::is_cancelled(token)) {
-                        ev.say("Refining beats and bars from the stems...");
+                        ev.say("Analysing the stems...");
                         if (auto a = autoremix::jobs::refine_cached_analysis(*fmt, stems, token))
                             autoremix::jobs::post_guarded(alive, [this, a, hash = stems.source_hash] {
                                 applyRefinedAnalysis(a, hash);

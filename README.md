@@ -18,7 +18,7 @@ Reverb, Phonk, Jersey Club, structure-aware trap edits and more. Add a second tr
 - **16 remix styles, 8 mashup templates.** All are plain JSON, so you can write your own.
 - **23 effect ops** you can chain per stem: chops (beat, onset, bar, energy-gated, structural), delays, reverbs, saturation, bitcrush, vinyl, sidechain, filter sweeps.
 - **Structure-aware remixes.** Finds sections and the energy peak, rebuilds the arrangement bar by bar, and can drop your own risers and impacts at the drop.
-- **Analysis built in.** BPM, beat grid, onsets, key (Krumhansl-Schmuckler), LUFS (EBU R128).
+- **Analysis built in.** BPM, beats that follow tempo drift, bar 1 and 3/4 vs 4/4, key (Krumhansl-Schmuckler), loudness (EBU R128: integrated, short-term, range, true peak).
 - **Works in a DAW.** It passes your track's audio through and adds previews on top. Drag any stem from the plugin straight onto a DAW track.
 
 > **Status.** Latest release: **v4.3.0**. `main` is moving toward **v5.0.0** (Creative DJ Suite).
@@ -109,7 +109,8 @@ Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF
 
 AutoRemix analyses the file in the background. It shows the waveform, BPM and key;
 a value it can't detect shows as `--`. **Prepare Stems >** turns on once the analysis is done.
-Pick a separator in the header, then click it.
+Pick a separator in the header, then click it. The analysis also finds the beats, bar 1 and the meter
+(3 or 4 beats per bar). After separation, bar 1 is also measured on the drums and bass stems and saved with the analysis; bars still follow the mix.
 
 ![File loaded and analysed](docs/screenshots/02_loaded.png)
 

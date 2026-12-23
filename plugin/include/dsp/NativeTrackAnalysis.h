@@ -39,6 +39,11 @@ struct TrackAnalysis {
     int    beats_per_bar    = 4;        // meter (3 or 4)
     double meter_confidence = 0.0;
     double downbeat_confidence = 0.0;
+    // Stage 2: bar 1 as the drums and bass stems see it. Recorded only: bars
+    // stay on the mix's downbeat (35-02 listening check: the stems did not
+    // improve bar 1 on real music and moved one track to beat 3).
+    double stem_downbeat_sec        = -1.0;   // first bar start, −1 = not measured
+    double stem_downbeat_confidence = 0.0;
     std::string key;                    // "" = unknown
     double key_confidence   = 0.0;
 
@@ -84,28 +89,19 @@ inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double s
     return a;
 }
 
-/** Stage 2 (35-02): the downbeat from the drums and bass stems. When the
- *  stems are at least as sure as the mix, bars, phrases and the per-bar curves
- *  are rebuilt on it. `mix` is the full mix (the stems summed will do); all
- *  buffers at `sr` on the same timeline. Marks the analysis stage 2 either way. */
-inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& mix,
-                              const juce::AudioBuffer<float>& drums,
+/** Stage 2 (35-02): records bar 1 as the drums and bass stems (buffers at
+ *  `sr`, same timeline as the mix) see it. Bars are not changed. Marks the
+ *  analysis stage 2. */
+inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& drums,
                               const juce::AudioBuffer<float>& bass, double sr)
 {
     a.stage = 2;
-    auto& s = a.structure;
+    const auto& beats = a.structure.beat_times;
     const int m = a.beats_per_bar;
-    if ((int) s.beat_times.size() < 2 * m || mix.getNumSamples() == 0) return;
-    const auto d = estimate_downbeat_stems(drums, bass, sr, s.beat_times, m);
-    if (d.confidence < a.downbeat_confidence) return;
-    a.downbeat_confidence = d.confidence;
-    s.bar_times    = bars_from(s.beat_times, m, d.phase);
-    s.phrase_times = phrase_times(s.bar_times, 4);
-    juce::AudioBuffer<float> mono(1, mix.getNumSamples());
-    mono.clear();
-    for (int c = 0; c < mix.getNumChannels(); ++c)
-        mono.addFrom(0, 0, mix, c, 0, mix.getNumSamples(), 1.0f / (float) mix.getNumChannels());
-    fill_bar_features(s, mono, sr);
+    if ((int) beats.size() < 2 * m) return;
+    const auto d = estimate_downbeat_stems(drums, bass, sr, beats, m);
+    a.stem_downbeat_sec        = beats[(size_t) d.phase];
+    a.stem_downbeat_confidence = d.confidence;
 }
 
 inline const SongStructure& to_song_structure(const TrackAnalysis& a) { return a.structure; }
@@ -159,7 +155,9 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
         { "tempo", { { "bpm", a.tempo_bpm }, { "confidence", a.tempo_confidence },
                      { "alt_bpm", a.tempo_alt_bpm }, { "alt_score", a.tempo_alt_score } } },
         { "meter", { { "beats_per_bar", a.beats_per_bar }, { "confidence", a.meter_confidence } } },
-        { "downbeat", { { "confidence", a.downbeat_confidence } } },
+        { "downbeat", { { "confidence", a.downbeat_confidence },
+                        { "stems_sec", a.stem_downbeat_sec },
+                        { "stems_confidence", a.stem_downbeat_confidence } } },
         { "key", { { "name", a.key }, { "confidence", a.key_confidence } } },
         { "loudness", { { "integrated_lufs", num(a.loudness.integrated_lufs) },
                         { "short_term_max", num(a.loudness.short_term_max) },
@@ -196,6 +194,8 @@ inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
         a.beats_per_bar    = j.at("meter").at("beats_per_bar").get<int>();
         a.meter_confidence = j.at("meter").at("confidence").get<double>();
         a.downbeat_confidence = j.at("downbeat").at("confidence").get<double>();
+        a.stem_downbeat_sec        = j.at("downbeat").at("stems_sec").get<double>();
+        a.stem_downbeat_confidence = j.at("downbeat").at("stems_confidence").get<double>();
         a.key              = j.at("key").at("name").get<std::string>();
         a.key_confidence   = j.at("key").at("confidence").get<double>();
         const auto& l = j.at("loudness");

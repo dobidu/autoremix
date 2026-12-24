@@ -1,9 +1,33 @@
 # tools/ — Offline build/release tooling
 
-These scripts run **once** at release / model-upgrade time. They are not
-shipped with the plugin and never run on a user's machine. Plugin runtime
-is pure C++ — see `plugin/` and Phase 26-02 for the ONNX Runtime
-integration.
+These scripts run at release or model-upgrade time. They are not shipped
+with the plugin and never run on a user's machine. The plugin itself is
+pure C++ (see `plugin/`).
+
+## package.sh / package.ps1
+
+Assemble one release zip from a Release build: every plugin format (each
+already carries its own ONNX Runtime library) plus the licence files.
+
+```bash
+tools/package.sh <linux|linux-gpu|macos|macos-gpu> build-release/plugin/AutoRemix_artefacts/Release <version> <out-dir>
+```
+
+`package.ps1` does the same on Windows (`windows`, `windows-gpu`).
+
+## verify_bundle.sh
+
+Checks that an unpacked release folder loads without the build tree.
+Linux: every plugin binary has RUNPATH `$ORIGIN` and `ldd` resolves ONNX
+Runtime from inside the bundle. macOS: no load command points outside the
+bundle and every signature verifies. Any extra argument is a path that must
+not appear in the binaries (e.g. the build workspace).
+
+```bash
+tools/verify_bundle.sh /tmp/ar-clean/AutoRemix-linux "$PWD"
+```
+
+CI and the Release workflow run both scripts; see TESTING.md, section 2.
 
 ## export_demucs_onnx.py
 
@@ -132,22 +156,21 @@ the plugin downloads it from a GitHub release URL into a per-user
 cache directory, verifies a SHA256 checksum, and reuses it on
 subsequent launches.
 
-Cache locations (Phase 26-02 will wire these):
+Cache locations:
 
 | Platform | Path                                                |
 |----------|-----------------------------------------------------|
 | Linux    | `~/.config/autoremix/models/htdemucs.onnx`          |
-| macOS    | `~/Library/Application Support/autoremix/models/…`  |
+| macOS    | `~/Library/autoremix/models/htdemucs.onnx`          |
 | Windows  | `%APPDATA%\autoremix\models\htdemucs.onnx`          |
 
 Why DOD over bundling at this size:
 - VST3 + AU + Standalone would each carry their own copy (~1 GB total)
 - Single shared cache across formats
 - Model updates can ship independently of plugin releases
-- Standard ML practice (HuggingFace, demucs CLI, Stable Diffusion plugins)
+- Common practice for large ML model files
 
-TODO (Phase 26-02):
-- Pin the hosting URL (default: `https://github.com/dobidu/autoremix/releases/download/v4.0.0-models/htdemucs.onnx`)
-- Compute and pin the SHA256 of the produced .onnx file at release time
-- Wire UI: "Downloading separation model… 352 MB" progress + retry on failure
-- Offline fallback message if the download fails on first launch
+The URL (release tag `v4.0.0-models`), the SHA-256 and the size bounds are
+pinned in `plugin/include/dsp/ModelDownloader.h`. A new export needs a new
+release tag and a new pinned SHA-256 there, so older plugin versions keep
+finding their own model.

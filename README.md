@@ -22,7 +22,8 @@ Reverb, Phonk, Jersey Club, structure-aware trap edits and more. Add a second tr
 - **Works in a DAW.** It passes your track's audio through and adds previews on top. Drag any stem from the plugin straight onto a DAW track.
 
 > **Status.** Latest release: **v4.3.0**. `main` is moving toward **v5.0.0** (Creative DJ Suite).
-> Phases 31–33 (song structure, effects expansion, samples) are merged. A release audit is in progress.
+> Phases 31–33 (song structure, effects expansion, samples) and the release audit are merged. The new
+> [track analysis](#track-analysis) (tempo, bars, key, timbre curves, sections) is in progress.
 > See [Known limitations](#known-limitations).
 
 ---
@@ -198,7 +199,7 @@ loaded file.
   `~/.config/autoremix/cache/` (macOS `~/Library/autoremix/cache/`, Windows
   `%APPDATA%\autoremix\cache\`). Loading the same song again, even from another path or project,
   skips separation. The least recently used stems are removed above 2 GB.
-- **Analysis cache.** The file's analysis (tempo, beats, key, loudness, structure, auto cue points)
+- **Analysis cache.** The file's analysis (tempo, beats, key, loudness, curves, sections, auto cue points)
   is saved as `analysis.json` in the same cache folder, by content. A song is analysed once; a
   restored session gets its structure and cue points back from there. Set `AUTOREMIX_CACHE_DIR`
   to an absolute path to keep the stem and analysis cache somewhere else.
@@ -376,7 +377,7 @@ flowchart TB
     end
 
     subgraph Jobs["JobRunner pool (background)"]
-        AN["NativeAnalysis<br/>BPM · beats · onsets · key · LUFS · structure"]
+        AN["Track analysis<br/>BPM · beats · bars · key · LUFS · curves · sections"]
         SEP["Separators<br/>Algorithmic IIR · Demucs ONNX"]
         ENG["Remix engines<br/>C&S · Slowed · DnB · EffectChain · Structured"]
         MX[NativeMashupEngine]
@@ -413,6 +414,36 @@ flowchart LR
     N --> W[(remix.wav)]
 ```
 
+### Track analysis
+
+Every consumer (the UI, the engines, the cue overlay, the session) reads one result,
+`TrackAnalysis` ([`NativeTrackAnalysis.h`](plugin/include/dsp/NativeTrackAnalysis.h)). It is
+worked out in two stages, both on background jobs, and every estimate carries a confidence
+(0 means unknown, shown as `--`):
+
+```mermaid
+flowchart LR
+    F[Audio file] --> H{SHA-256 in<br/>analysis cache?}
+    H -->|yes| R[(analysis.json)]
+    H -->|no| S1["Stage 1: the mix<br/>tempo · beats · bar 1 · meter<br/>key · loudness · per-bar curves<br/>sections + labels · cues"]
+    S1 --> R
+    R --> SEP[Separate] --> S2["Stage 2: the stems<br/>key without drums · vocal presence<br/>bar 1 from drums + bass (recorded)<br/>section labels from stem energy"]
+    S2 --> R
+```
+
+| Area | What is measured | Header |
+|---|---|---|
+| Rhythm | Tempo with an octave alternative, beats tracked by dynamic programming (they follow drift), bar 1, 3/4 vs 4/4, 4-bar phrases. Audio with no attacks gets a low tempo confidence | `NativeAnalysis.h`, `NativeRhythm.h` |
+| Harmony | Tuning offset from A = 440 Hz, key from the harmonic part of the spectrum (after a harmonic/percussive split), its place on the wheel of fifths | `NativeHarmony.h` |
+| Loudness | EBU R128 integrated, short-term maximum, loudness range, true peak | `NativeLoudness.h` |
+| Timbre | Per bar: low / mid / high shares, percussive share, level, onsets per second, an energy score, vocal presence | `NativeTimbre.h` |
+| Structure | Section boundaries where the harmony, timbre or level changes for good (bar self-similarity, snapped to phrases), repeated sections grouped, labels: intro, verse, build, drop, breakdown, outro. One auto cue per section | `NativeStructure.h` |
+
+Stage 2 replaces the mix's key with the stems' key and the mix's vocal guess with the vocal
+stem, and labels the same sections again from the drums, bass and vocal stems' energy. The mix's
+values stay in the result next to them. The JSON in the cache is versioned: a result from
+another analysis version is worked out again.
+
 **Threading rules.** These were enforced during the v5.0 release audit:
 
 - The **message thread** owns the UI and `ScreenContext`. It never waits on the audio thread.
@@ -433,10 +464,12 @@ plugin/
     dsp/            analysis, separators, engines, effects, presets, samples, cues
     jobs/           JobRunner + job bodies (NativeJobs.h)
     audio/          ClipPlayer (real-time playback)
+    session/        session state, stem and analysis caches, temp cleanup
   src/              processor, editor, registries
 sidecar/server/     preset + template JSON (embedded), schema.json, v3 prototype
-tests/              Catch2 suites (DSP, presets, jobs, clip player, editor lifetime)
-tools/              Demucs → ONNX export
+tests/              Catch2 suites (DSP, analysis, presets, jobs, clip player, editor, sessions)
+  scratch/          listening and accuracy tools, not run by ctest (see TESTING.md)
+tools/              release packaging + bundle check, Demucs → ONNX export
 ```
 
 ---
@@ -499,7 +532,8 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 
 - **Offline rendering only.** Remixes are rendered, not processed live. Previews are not synced to the host transport.
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
-- **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, but the UI does not show them yet.
+- **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, and placed automatically at each section, but the UI does not show them yet.
+- **Sections.** Labels come from rules over loudness, percussion and low end, not from a trained model; songs that change little get few sections, and a label can be wrong. Structured styles still place their slots by the first, second, last section or the energy peak, not by label yet.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 

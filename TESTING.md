@@ -20,7 +20,7 @@ ctest --preset tsan          # the preset already wraps each test in setarch -R
 - `autoremix_plugin_tests`: processor, editor lifetime, background jobs, model download.
 - Editor tests need a display. On a headless Linux machine, prefix with `xvfb-run -a`.
 - `R-17` (lock-free `processBlock`) is skipped by design; it is a manual check.
-- New bugs get a failing test first (see `.paul/phases/*/notes/*-red.md`).
+- New bugs get a failing test first, committed before the fix.
 
 Scratch tools (not run by ctest):
 

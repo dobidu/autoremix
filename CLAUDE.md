@@ -11,10 +11,11 @@ AGPL-3.0-or-later (JUCE 8 under AGPLv3). Build: CMake + Ninja.
 - plugin/include/dsp/ → header-only DSP, no UI:
   - separators: NativeAlgorithmicSeparator, NativeDemucsSeparator (+ OrtLoader, ModelDownloader)
   - engines: NativeRemixEngines (C&S, slowed+reverb, DnB), NativeEffectChainEngine + NativeEffectOps (preset op chains), NativeStructuredRemixEngine, NativeMashupEngine
-  - analysis: NativeAnalysis (tempo, beats, key, loudness, structure); NativeCueReader / NativeCueSidecar
+  - analysis: NativeTrackAnalysis (TrackAnalysis result, stage 1 mix / stage 2 stems, JSON) over NativeAnalysis (tempo, beats, onsets), NativeRhythm (bar 1, meter, phrases), NativeHarmony (HPSS, tuning, key, wheel), NativeLoudness (R128), NativeTimbre (per-bar curves), NativeStructure (sections, labels, groups); NativeCueReader / NativeCueSidecar
   - support: TimePitchStretcher (RubberBand), NativeResample, NativeStemMix, NativeRandom, NativeSampleEngine/Library, NativePresetLoaders/Types
 - plugin/include/jobs/ → JobRunner (background jobs, cancel tokens) + NativeJobs (separate / remix / mashup jobs)
 - plugin/include/audio/ClipPlayer.h → preview playback on the audio thread
+- plugin/include/session/ → SessionState, StemCache, AnalysisCache (analysis.json by SHA-256), TempCleanup
 - plugin/include/Screen*.h → editor screens (Empty / Separating / StemsReady / ModeParams / Render / Mashup)
 - plugin/src/ → AutoRemixProcessor, AutoRemixEditor, legacy registry stubs (separators/, engines/)
 - sidecar/server/presets/, sidecar/server/mashup_presets/ → built-in preset JSON, embedded at build time (AutoRemixPresetsData); schema.json. The Python code in sidecar/ is the retired v3 prototype, kept for reference.
@@ -37,6 +38,7 @@ tools/package.sh / package.ps1, checked by tools/verify_bundle.sh.
 - PluginTypes.h: RemixParams, MashupParams, MashupResult, PresetInfo, FileAnalysis
 - dsp/NativePresetTypes.h: NativeRemixPreset (engine, effect chain, StructureConfig), NativeMashupPreset
 - dsp/NativeAlgorithmicSeparator.h: separators::NativeStems (vocals / drums / bass / other buffers)
+- dsp/NativeTrackAnalysis.h: TrackAnalysis (kAnalysisVersion; bump it when the analysis changes so cached JSON is redone); engines read its SongStructure view (to_song_structure)
 
 ## Conventions
 - C++: explicit std::, snake_case files for DSP headers, PascalCase classes, JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR

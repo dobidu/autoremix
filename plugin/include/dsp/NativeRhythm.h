@@ -262,7 +262,8 @@ inline void fill_bar_features(SongStructure& s, const juce::AudioBuffer<float>& 
     s.brightness_per_bar     = spectral_centroid_per_bar(audio, sr, s.bar_times);
     s.vocal_presence_per_bar = vocal_presence_per_bar(audio, sr, s.bar_times);
     // Sections from self-similarity (35-04); auto cues named from labels later by analyze_mix.
-    const auto seg = segment(structure_features(to_mono(audio), sr, s.bar_times), first_tracked);
+    const auto seg = segment(structure_features(to_mono(audio), sr, s.bar_times), first_tracked,
+                             min_section_bars(s.bar_times));
     s.section_boundaries.assign(seg.starts.begin() + 1, seg.starts.end());
     s.section_confidence.assign(seg.confidence.begin() + 1, seg.confidence.end());
     s.section_group          = seg.group;

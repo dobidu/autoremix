@@ -177,3 +177,89 @@ TEST_CASE("Tempo: beatless audio is not a confident tempo", "[structure][tempo]"
     const auto drums = drum_pattern(120.0, 20.0, sr);
     CHECK(an::estimate_tempo(drums, sr).confidence > 0.5);
 }
+
+// 35-04 listening check on 8 library tracks: changes missed inside 37–54-bar
+// sections, a 66 s "intro" and a 100 s "build", 4-bar splits at a doubled
+// tempo, a boundary 2 bars into the track.
+namespace {
+
+std::vector<float> unit(std::vector<float> v)
+{
+    float n = 0.0f;
+    for (float x : v) n += x * x;
+    n = std::sqrt(n);
+    for (auto& x : v) x /= n;
+    return v;
+}
+
+} // namespace
+
+TEST_CASE("AN-10: a long section is split at a weaker change", "[structure][AN-10]")
+{
+    // Part A for 20 bars, then part B for 80 bars, the last 40 of them nudged
+    // towards C: the nudge is a real but weaker change.
+    const std::vector<float> A { 1, 0, 0, 0 }, B { 0, 1, 0, 0 }, Bc = unit({ 0, 1, 1, 0 });
+    std::vector<std::vector<float>> f;
+    for (int b = 0; b < 100; ++b) f.push_back(b < 20 ? A : b < 60 ? B : Bc);
+    const auto seg = an::segment(f, 0);
+    INFO("starts " << [&] { std::ostringstream o; for (int s : seg.starts) o << s << " "; return o.str(); }());
+    CHECK(std::find(seg.starts.begin(), seg.starts.end(), 20) != seg.starts.end());
+    CHECK(std::find(seg.starts.begin(), seg.starts.end(), 60) != seg.starts.end());
+}
+
+TEST_CASE("AN-10: no boundary in the first or last 4 bars", "[structure][AN-10]")
+{
+    const std::vector<float> A { 1, 0, 0, 0 }, B { 0, 1, 0, 0 }, C { 0, 0, 1, 0 };
+    std::vector<std::vector<float>> f;
+    for (int b = 0; b < 48; ++b) f.push_back(b < 2 ? A : b < 24 ? B : C);
+    const auto seg = an::segment(f, 0);
+    for (int s : seg.starts) CHECK((s == 0 || (s >= 4 && s <= 44)));
+}
+
+TEST_CASE("AN-10: sections are at least 6 s long at any tempo", "[structure][AN-10]")
+{
+    auto grid = [](double bar_sec) {
+        std::vector<double> t;
+        for (int k = 0; k < 64; ++k) t.push_back(k * bar_sec);
+        return t;
+    };
+    CHECK(an::min_section_bars(grid(2.0)) == 4);     // 120 BPM in 4/4
+    CHECK(an::min_section_bars(grid(1.35)) == 5);    // 177 BPM: a doubled 89 BPM
+    CHECK(an::min_section_bars({}) == 4);
+
+    // Changes every 4 bars: with a 5-bar minimum no two starts are 4 apart.
+    std::vector<std::vector<float>> f;
+    for (int b = 0; b < 64; ++b) f.push_back(((b / 4) % 2) ? std::vector<float> { 0, 1, 0, 0 } : std::vector<float> { 1, 0, 0, 0 });
+    const auto seg = an::segment(f, 0, 5);
+    for (size_t i = 1; i < seg.starts.size(); ++i) CHECK(seg.starts[i] - seg.starts[i - 1] >= 5);
+}
+
+TEST_CASE("AN-12: a long first section is not an intro and a long rise is not a build", "[structure][AN-12]")
+{
+    // 0–40 quiet and rising, 40–60 the loud full section, 60–72 quiet end.
+    const int N = 72;
+    an::LabelInputs in;
+    for (int b = 0; b < N; ++b) {
+        const bool loud = b >= 40 && b < 60;
+        in.energy.push_back(loud ? 0.9f : b < 40 ? 0.2f + 0.008f * (float) b : 0.3f);
+        in.percussive.push_back(loud ? 0.5f : 0.3f);
+        in.low.push_back(loud ? 0.4f : 0.3f);
+        in.onset_density.push_back(b < 40 ? 1.0f + 0.1f * (float) b : 3.0f);
+    }
+    an::Segmentation seg;
+    seg.starts = { 0, 40, 60 };
+    seg.confidence = { 1, 1, 1 };
+    seg.group = { 0, 1, 2 };
+    const auto secs = an::label_sections(seg, N, in);
+    REQUIRE(secs.size() == 3);
+    CHECK(secs[1].label == "drop");
+    CHECK(secs[0].label != "intro");
+    CHECK(secs[0].label != "build");
+
+    seg.starts = { 0, 8, 40, 60 };       // a short opening is still an intro
+    seg.confidence = { 1, 1, 1, 1 };
+    seg.group = { 0, 1, 2, 3 };
+    const auto secs2 = an::label_sections(seg, N, in);
+    CHECK(secs2[0].label == "intro");
+    CHECK(secs2[1].label != "build");    // 32 bars before the drop
+}

@@ -34,10 +34,15 @@ inline constexpr int    kMel          = 40;
 inline constexpr int    kMfcc         = 13;      // coefficients 1..13 (0 = level, kept apart)
 inline constexpr int    kKernelHalf   = 4;       // bars on each side of a boundary
 inline constexpr int    kMinSection   = 4;       // bars between boundaries
-inline constexpr int    kEdgeBars     = 2;       // no boundary closer to either end
+inline constexpr int    kEdgeBars     = 4;       // no boundary closer to either end
 inline constexpr int    kPhrase       = 4;       // bars per phrase
 inline constexpr double kPeakProminence = 0.35;  // novelty peak: prominence ≥ this × the largest novelty
 inline constexpr float  kGroupCos     = 0.6f;    // same repetition group at or above (section means)
+inline constexpr int    kLongSection  = 32;      // split sections longer than this (bars) ...
+inline constexpr double kSplitProminence = 0.15; // ... at a peak of prominence ≥ this × the largest novelty
+inline constexpr double kMinSectionSec = 6.0;   // and at least this long (a doubled tempo halves the bars)
+inline constexpr int    kIntroMaxBars = 24;      // a longer first section is labelled by energy, not "intro"
+inline constexpr int    kBuildMaxBars = 16;      // a longer section before a drop is not a "build"
 inline constexpr float  kPresent      = 0.6f;    // × track mean: percussion / low end present
 inline constexpr float  kBuildDensityRise = 1.0f, kBuildEnergyRise = 0.1f;
 inline constexpr double kChromaLowHz  = 65.0, kChromaHighHz = 4000.0;
@@ -283,15 +288,22 @@ struct Segmentation {
 /** Peaks of the novelty: local maxima within ±2 bars whose prominence (height
  *  above the higher valley within 4 bars) is ≥ kPeakProminence × the largest novelty,
  *  strongest first, kMinSection apart and kEdgeBars from either end; then
- *  moved onto the phrase grid when one bar away from a phrase start. */
-inline Segmentation segment(const std::vector<std::vector<float>>& features, int first_tracked)
+ *  moved onto the phrase grid when one bar away from a phrase start.
+ *  A section still longer than kLongSection bars is split at its strongest
+ *  peak of prominence ≥ kSplitProminence × the largest, until none is left
+ *  (35-04 listening check: missed changes sat in 37–54-bar sections).
+ *  `min_section` (bars) is kMinSection or more (min_section_bars).
+ *  Repetition groups: cosine of section mean vectors ≥ kGroupCos, greedy
+ *  against each group's first section. */
+inline Segmentation segment(const std::vector<std::vector<float>>& features, int first_tracked,
+                            int min_section = structure_detail::kMinSection)
 {
     using namespace structure_detail;
     Segmentation out;
     const int B = (int) features.size();
-    out.starts.push_back(0);
-    out.confidence.push_back(1.0f);
-    if (B >= 2 * kEdgeBars + 1) {
+    std::vector<std::pair<int, float>> chosen;   // start bar, confidence
+    const int edge = std::max(kEdgeBars, min_section);
+    if (B >= 2 * edge + 1) {
         const auto S = self_similarity(features);
         const auto nov = checkerboard_novelty(S);
         double mx = 0.0;
@@ -306,64 +318,97 @@ inline Segmentation segment(const std::vector<std::vector<float>>& features, int
             }
             return (double) nov[(size_t) b] - std::max(lo_l, lo_r);
         };
-        std::vector<int> cand;
-        for (int b = kEdgeBars; b <= B - kEdgeBars; ++b) {
-            if (b >= B) break;
-            bool peak = nov[(size_t) b] > 0.05f && prominence(b) >= kPeakProminence * mx;
-            for (int d = -2; d <= 2 && peak; ++d)
-                if (d != 0 && b + d >= 1 && b + d < B && nov[(size_t) (b + d)] > nov[(size_t) b]) peak = false;
-            if (peak) cand.push_back(b);
-        }
-        std::sort(cand.begin(), cand.end(), [&](int a, int b) { return nov[(size_t) a] > nov[(size_t) b]; });
-
+        auto peaks = [&](double frac) {
+            std::vector<int> cand;
+            for (int b = edge; b <= B - edge && b < B; ++b) {
+                bool peak = nov[(size_t) b] > 0.05f && prominence(b) >= frac * mx;
+                for (int d = -2; d <= 2 && peak; ++d)
+                    if (d != 0 && b + d >= 1 && b + d < B && nov[(size_t) (b + d)] > nov[(size_t) b]) peak = false;
+                if (peak) cand.push_back(b);
+            }
+            std::sort(cand.begin(), cand.end(), [&](int a, int b) { return nov[(size_t) a] > nov[(size_t) b]; });
+            return cand;
+        };
         auto phrase_pos = [&](int b) { return ((b - first_tracked) % kPhrase + kPhrase) % kPhrase; };
-        std::vector<std::pair<int, float>> chosen;
-        for (int b : cand) {
+        auto try_add = [&](int b) {
             int s = b;
             if (phrase_pos(b) == 1) s = b - 1;
             else if (phrase_pos(b) == kPhrase - 1) s = b + 1;
-            if (s < kEdgeBars || s > B - kEdgeBars) s = b;
-            bool ok = true;
-            for (const auto& c : chosen) if (std::abs(c.first - s) < kMinSection) ok = false;
-            if (ok) chosen.emplace_back(s, mx > 0.0 ? (float) std::clamp(nov[(size_t) b] / mx, 0.0, 1.0) : 0.0f);
+            if (s < edge || s > B - edge) s = b;
+            for (const auto& c : chosen) if (std::abs(c.first - s) < min_section) return false;
+            chosen.emplace_back(s, mx > 0.0 ? (float) std::clamp(nov[(size_t) b] / mx, 0.0, 1.0) : 0.0f);
+            return true;
+        };
+        for (int b : peaks(kPeakProminence)) try_add(b);
+
+        const auto weak = peaks(kSplitProminence);
+        for (bool changed = true; changed;) {
+            changed = false;
+            std::sort(chosen.begin(), chosen.end());
+            std::vector<int> edges { 0 };
+            for (const auto& c : chosen) edges.push_back(c.first);
+            edges.push_back(B);
+            for (size_t k = 0; k + 1 < edges.size() && !changed; ++k) {
+                if (edges[k + 1] - edges[k] <= kLongSection) continue;
+                for (int b : weak)
+                    if (b > edges[k] && b < edges[k + 1] && try_add(b)) { changed = true; break; }
+            }
         }
         std::sort(chosen.begin(), chosen.end());
-        for (const auto& c : chosen) { out.starts.push_back(c.first); out.confidence.push_back(c.second); }
     }
+    out.starts.push_back(0);
+    out.confidence.push_back(1.0f);
+    for (const auto& c : chosen) { out.starts.push_back(c.first); out.confidence.push_back(c.second); }
 
-    // Repetition groups: cosine of section mean vectors, greedy against each group's first section.
-    const int n = (int) out.starts.size();
-    std::vector<std::vector<float>> mean((size_t) n);
-    for (int i = 0; i < n; ++i) {
-        const int s = out.starts[(size_t) i], e = i + 1 < n ? out.starts[(size_t) i + 1] : B;
-        std::vector<float> v(features.empty() ? 0 : features[0].size(), 0.0f);
-        for (int b = s; b < e && b < B; ++b)
-            for (size_t k = 0; k < v.size(); ++k) v[k] += features[(size_t) b][k];
-        float norm = 0.0f;
-        for (float x : v) norm += x * x;
-        norm = std::sqrt(norm);
-        if (norm > 1e-9f) for (auto& x : v) x /= norm;
-        mean[(size_t) i] = std::move(v);
-    }
-    std::vector<int> rep;
-    for (int i = 0; i < n; ++i) {
-        int best = -1;
-        float best_cos = kGroupCos;
-        for (int g = 0; g < (int) rep.size(); ++g) {
-            float c = 0.0f;
-            for (size_t k = 0; k < mean[(size_t) i].size(); ++k) c += mean[(size_t) i][k] * mean[(size_t) rep[(size_t) g]][k];
-            if (c >= best_cos) { best_cos = c; best = g; }
+    auto make_groups = [&] {
+        const int n = (int) out.starts.size();
+        std::vector<std::vector<float>> mean((size_t) n);
+        for (int i = 0; i < n; ++i) {
+            const int s = out.starts[(size_t) i], e = i + 1 < n ? out.starts[(size_t) i + 1] : B;
+            std::vector<float> v(features.empty() ? 0 : features[0].size(), 0.0f);
+            for (int b = s; b < e && b < B; ++b)
+                for (size_t k = 0; k < v.size(); ++k) v[k] += features[(size_t) b][k];
+            float norm = 0.0f;
+            for (float x : v) norm += x * x;
+            norm = std::sqrt(norm);
+            if (norm > 1e-9f) for (auto& x : v) x /= norm;
+            mean[(size_t) i] = std::move(v);
         }
-        if (best < 0) { best = (int) rep.size(); rep.push_back(i); }
-        out.group.push_back(best);
-    }
+        std::vector<int> rep;
+        out.group.clear();
+        for (int i = 0; i < n; ++i) {
+            int best = -1;
+            float best_cos = kGroupCos;
+            for (int g = 0; g < (int) rep.size(); ++g) {
+                float c = 0.0f;
+                for (size_t k = 0; k < mean[(size_t) i].size(); ++k) c += mean[(size_t) i][k] * mean[(size_t) rep[(size_t) g]][k];
+                if (c >= best_cos) { best_cos = c; best = g; }
+            }
+            if (best < 0) { best = (int) rep.size(); rep.push_back(i); }
+            out.group.push_back(best);
+        }
+    };
+    make_groups();
     return out;
+}
+
+/** Shortest section in bars: kMinSection, or more when bars are shorter than
+ *  kMinSectionSec / kMinSection (35-04 listening check: at a doubled tempo,
+ *  4-bar sections were splits inside one part). */
+inline int min_section_bars(const std::vector<double>& bars)
+{
+    using namespace structure_detail;
+    std::vector<double> len;
+    for (size_t k = 1; k < bars.size(); ++k) len.push_back(bars[k] - bars[k - 1]);
+    const double bar = len.empty() ? 0.0 : median_of(len);
+    if (bar <= 0.0) return kMinSection;
+    return std::max(kMinSection, (int) std::ceil(kMinSectionSec / bar - 1e-9));
 }
 
 /** Segmentation of a mono mix on a bar grid. */
 inline Segmentation segment_bars(const std::vector<float>& mono, double sr, const BarGrid& grid)
 {
-    return segment(structure_features(mono, sr, grid.bars), grid.first_tracked);
+    return segment(structure_features(mono, sr, grid.bars), grid.first_tracked, min_section_bars(grid.bars));
 }
 
 /** Per-bar inputs for labelling. Stem shares are empty in stage 1. */
@@ -384,10 +429,10 @@ struct Section {
  *  loudest section's energy score):
  *    drop       top, energy ≥ 0.55, percussion and low end present (each ≥ 0.6 × its
  *               mean over the track)
- *    intro      first section, not a drop
+ *    intro      first section, not a drop, at most kIntroMaxBars long
  *    outro      last section, not a drop
- *    build      just before a drop, onset density up ≥ 1/s or energy score up ≥ 0.1
- *               from its first half to its second
+ *    build      just before a drop, at most kBuildMaxBars long, onset density up
+ *               ≥ 1/s or energy score up ≥ 0.1 from its first half to its second
  *    breakdown  energy below the sections' median, percussion or low end not present
  *    verse      everything else
  *  Stage 2 (stem shares given): percussion = drums share, low end = bass share.
@@ -436,13 +481,14 @@ inline std::vector<Section> label_sections(const Segmentation& seg, int num_bars
         if (drop[(size_t) i]) {
             s.label = "drop";
             s.label_confidence = conf((e - top) / 0.15);
-        } else if (i == 0 && n > 1) {
+        } else if (i == 0 && n > 1 && s.end_bar - s.start_bar <= kIntroMaxBars) {
             s.label = "intro";
             s.label_confidence = conf((top - e) / 0.3);
         } else if (i == n - 1 && n > 1) {
             s.label = "outro";
             s.label_confidence = conf((top - e) / 0.3);
-        } else if (i + 1 < n && drop[(size_t) i + 1] && rise[(size_t) i] >= 1.0f) {
+        } else if (i + 1 < n && drop[(size_t) i + 1] && rise[(size_t) i] >= 1.0f
+                   && s.end_bar - s.start_bar <= kBuildMaxBars) {
             s.label = "build";
             s.label_confidence = conf((rise[(size_t) i] - 1.0) / 2.0);
         } else if (e < Emed && !present(i)) {

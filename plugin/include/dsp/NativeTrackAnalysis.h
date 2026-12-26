@@ -61,6 +61,9 @@ struct TrackAnalysis {
     std::string mix_key;
     double mix_key_confidence  = 0.0;
     std::string key_source = "mix";     // where `key` comes from: mix | stems
+    // Mean 12-bin chroma (C first, L1-normalised) of the key estimate (36-01):
+    // stage 1 from the mix, stage 2 from vocals + other + bass. Empty = not measured.
+    std::vector<float> chroma, stem_chroma;
 
     // Per-bar timbre curves (35-03), on structure.bar_times.
     struct Curves {

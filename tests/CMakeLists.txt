@@ -19,6 +19,7 @@ add_executable(autoremix_tests
   test_harmony.cpp
   test_timbre.cpp
   test_structure.cpp
+  test_compatibility.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

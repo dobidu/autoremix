@@ -21,6 +21,8 @@
 
 #include "TimePitchStretcher.h"
 #include "NativeAnalysis.h"
+#include "NativeTrackAnalysis.h"
+#include "NativeCompatibility.h"
 #include "NativeAlgorithmicSeparator.h"
 #include "NativeRemixEngines.h"   // engines::detail::apply_iir_filter, apply_reverb
 
@@ -44,6 +46,14 @@ struct MashupParams {
     float       master_reverb_mix        = 0.0f;
     float       master_reverb_room       = 0.5f;
     float       highpass_b_hz            = 0.0f;
+    // Plan 36-01, opt-in until the Phase 38 UI. A user target (BPM or key) wins.
+    bool        auto_tempo_ratio         = false;   // B at the tempo ratio with the least stretch
+    bool        auto_key_shift           = false;   // B by the best shift within ±3 semitones
+    bool        auto_gain_match          = false;   // B's main sections to A's loudness
+    // Cached analyses of the tracks (optional): tempo and key are taken from
+    // them instead of being estimated again from the stems.
+    const analysis::TrackAnalysis* analysis_a = nullptr;
+    const analysis::TrackAnalysis* analysis_b = nullptr;
 };
 
 struct MashupResult {
@@ -59,6 +69,8 @@ struct MashupResult {
     double      stretch_factor_b  = 1.0;
     int         semitone_shift_a  = 0;
     int         semitone_shift_b  = 0;
+    double      tempo_ratio_b     = 1.0;   // B's beats counted × ratio (auto tempo ratio)
+    double      gain_db_b         = 0.0;   // auto gain match
 };
 
 namespace mashup_detail {

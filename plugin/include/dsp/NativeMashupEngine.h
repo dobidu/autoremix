@@ -55,6 +55,13 @@ struct MashupParams {
     // them instead of being estimated again from the stems.
     const analysis::TrackAnalysis* analysis_a = nullptr;
     const analysis::TrackAnalysis* analysis_b = nullptr;
+    // Plan 36-02: "overlay" (A and B together, as before) or "transition"
+    // (B takes over from A on phrase-aligned bars; needs both analyses).
+    std::string mode            = "overlay";
+    std::string transition_type = "crossfade";   // crossfade | bass_swap | echo_out | vocal_echo_out | filter_sweep
+    int         transition_bars = 0;             // 0 = from the sections
+    std::string crossfade_curve = "equal_power"; // linear | equal_power | s_curve | cut
+    bool        add_riser       = false;
 };
 
 struct MashupResult {
@@ -72,6 +79,11 @@ struct MashupResult {
     int         semitone_shift_b  = 0;
     double      tempo_ratio_b     = 1.0;   // B's beats counted × ratio (auto tempo ratio)
     double      gain_db_b         = 0.0;   // auto gain match
+    // Transition mode: window start in the output, its length in A's bars,
+    // and where B's start sits in the output.
+    double      transition_start_sec = 0.0;
+    int         transition_bars      = 0;
+    double      b_offset_sec         = 0.0;
 };
 
 namespace mashup_detail {
@@ -105,12 +117,20 @@ lookup_gain(const std::unordered_map<std::string, float>& m,
 
 } // namespace mashup_detail
 
+} // namespace autoremix::dsp::engines
+
+#include "NativeTransitionRender.h"
+
+namespace autoremix::dsp::engines {
+
 inline MashupResult
 mashup(const separators::NativeStems& a,
        const separators::NativeStems& b,
        double sr,
        const MashupParams& p)
 {
+    if (p.mode == "transition") return mashup_transition(a, b, sr, p);
+
     MashupResult result;
 
     // 1. Analyze each track via summed mix

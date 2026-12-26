@@ -72,6 +72,12 @@ struct MashupParams {
     bool auto_tempo_ratio = false;
     bool auto_key_shift   = false;
     bool auto_gain_match  = false;
+    // Plan 36-02: "overlay" (default) or "transition" (B takes over from A).
+    std::string mode            = "overlay";
+    std::string transition_type = "crossfade";
+    int         transition_bars = 0;
+    std::string crossfade_curve = "equal_power";
+    bool        add_riser       = false;
 };
 
 // --- Mashup preset metadata ---

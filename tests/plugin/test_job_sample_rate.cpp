@@ -169,3 +169,66 @@ TEST_CASE("R-11: a 48 kHz file goes through Demucs at 44.1 kHz and comes back at
     INFO("vocals tone " << f << " Hz");
     CHECK(std::abs(cents(f, 1000.0)) < 1.0);
 }
+
+// ── Plan 36-02: transition mode in run_mashup ───────────────────────────────
+
+TEST_CASE("TR-07: run_mashup renders a transition from cached analyses", "[mashup][TR-07]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("tr07");
+    const double sr = 44100.0;
+
+    auto analysis = [](double bpm, int bars, const char* first, const char* last) {
+        an::TrackAnalysis a;
+        const double bar = 240.0 / bpm;
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = bpm;
+        a.key = "C";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2;
+        s1.label = first; s1.start_bar = 0; s1.end_bar = bars - 8;
+        s2.label = last;  s2.start_bar = bars - 8; s2.end_bar = bars;
+        if (std::string(first) == "intro") { s1.end_bar = 8; s2.start_bar = 8; }
+        a.sections = { s1, s2 };
+        return a;
+    };
+    const auto ta = analysis(124.0, 16, "drop", "outro"), tb = analysis(124.0, 16, "intro", "drop");
+
+    auto make = [&](const juce::String& tag, double hz, double seconds) {
+        autoremix::StemPaths sp;
+        const auto other = dir.getChildFile(tag + "_other.wav");
+        const auto quiet = dir.getChildFile(tag + "_silent.wav");
+        REQUIRE(write_wav(other, sine(hz, seconds, sr, 0.3f), sr));
+        REQUIRE(write_wav(quiet, silence(seconds, sr), sr));
+        sp.vocals = sp.drums = sp.bass = quiet.getFullPathName().toStdString();
+        sp.other = other.getFullPathName().toStdString();
+        sp.valid = true;
+        sp.source_hash = std::string(tag.toStdString()) + "_hash";
+        return sp;
+    };
+    const auto sa = make("a", 440.0, ta.duration_sec), sb = make("b", 660.0, tb.duration_sec);
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.mode = "transition";
+    autoremix::jobs::CancelToken cancel;
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+
+    const auto missing = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    CHECK_FALSE(missing.success);
+    CHECK(missing.error_message == "Analyse both tracks first");
+
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+    const auto ok = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(ok.error_message);
+    REQUIRE(ok.success);
+    const auto [out, out_sr] = read_wav(fmt, juce::File(juce::String(ok.output_path.string())));
+    CHECK(out_sr == sr);
+    // A's 8 bars before the window, then B's 16 bars.
+    CHECK(std::abs(out.getNumSamples() / sr - (ta.structure.bar_times[8] + tb.duration_sec)) < 0.5);
+}

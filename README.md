@@ -275,6 +275,15 @@ engine applies the tempo ratio, key shift and gain only when `auto_tempo_ratio`,
 or `auto_gain_match` is on; all three are off by default and a target BPM or key set by the user
 wins. The weights are set by hand. The score is not shown in the plugin yet.
 
+**Transition mode (engine only, no UI yet).** Besides the overlay above, the mashup engine can render a
+DJ-style transition (`mode = "transition"`): A plays, and B takes over on phrase-aligned bars, with B's
+first downbeat on the window's first downbeat. The window covers A's outro and B's intro (16 bars when
+either is missing), snapped down to 32, 16 or 8 bars. Transition types: crossfade (linear,
+equal-power, S-curve or cut), bass swap on the middle downbeat, echo-out (or vocal-only echo-out) of
+A, and a filter sweep (A high-passed out, B low-passed in); a synthesised riser and impact can lead
+into B. B stays at A's tempo after the window. Both tracks need an analysis; `NativeTransitions.h`
+holds the primitives.
+
 ---
 
 ## Custom presets

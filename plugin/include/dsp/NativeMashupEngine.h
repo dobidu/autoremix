@@ -115,6 +115,21 @@ lookup_gain(const std::unordered_map<std::string, float>& m,
     return (it != m.end()) ? it->second : fallback;
 }
 
+/** One RubberBand pass for tempo + pitch together; a copy when neither changes. */
+inline juce::AudioBuffer<float>
+align(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis)
+{
+    juce::AudioBuffer<float> out;
+    if (src.getNumSamples() == 0 || (std::abs(ratio - 1.0) <= 1e-3 && semis == 0)) {
+        out.makeCopyOf(src);
+        return out;
+    }
+    TimePitchStretcher s((int) sr, src.getNumChannels());
+    s.setTimeRatio(ratio);
+    if (semis != 0) s.setPitchSemitones((double) semis);
+    return s.process(src);
+}
+
 } // namespace mashup_detail
 
 } // namespace autoremix::dsp::engines
@@ -181,15 +196,7 @@ mashup(const separators::NativeStems& a,
 
     // One RubberBand pass for tempo + pitch together.
     auto align = [sr](const juce::AudioBuffer<float>& src, double ratio, int semis) {
-        juce::AudioBuffer<float> out;
-        if (src.getNumSamples() == 0 || (std::abs(ratio - 1.0) <= 1e-3 && semis == 0)) {
-            out.makeCopyOf(src);
-            return out;
-        }
-        TimePitchStretcher s((int) sr, src.getNumChannels());
-        s.setTimeRatio(ratio);
-        if (semis != 0) s.setPitchSemitones((double) semis);
-        return s.process(src);
+        return mashup_detail::align(src, sr, ratio, semis);
     };
 
     // 4. Process each stem

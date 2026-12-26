@@ -46,6 +46,10 @@ Scratch tools (not run by ctest):
 # tempo ratio, roles and gain for B. list.tsv: "<A path>\t<B path>" per line; stage-1
 # analyses are cached as JSON in out_dir.
 ./build-release/tests/scratch/pair_report out_dir list.tsv
+# A->B transitions on real music: one WAV per transition type (+ crossfade with a riser)
+# in out_dir; Demucs stems cached in out_dir/<name>_stems/ (algorithmic split without a
+# model); --auto switches on the auto tempo ratio, key shift and gain.
+./build-release/tests/scratch/transition_render out_dir a.flac b.flac [htdemucs.onnx] [--auto]
 ```
 
 ## 2. Release bundle check

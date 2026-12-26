@@ -288,7 +288,7 @@ TEST_CASE("TR-07: B takes over from A in the window", "[transitions][TR-07]")
     REQUIRE(r.buffer.getNumSamples() > 0);
     CHECK(r.transition_bars == 8);
     const double ws = p.ta.structure.bar_times[16];
-    CHECK(std::abs(r.transition_start_sec - ws) < 1e-6);
+    CHECK(std::abs(r.transition_start_sec - ws) <= 1.0 / kSr);   // whole samples
     const double expect = ws + p.tb.duration_sec * (128.0 / 124.0);
     INFO("length " << r.buffer.getNumSamples() / kSr << " s, expected " << expect);
     CHECK(std::abs(r.buffer.getNumSamples() / kSr - expect) <= 240.0 / 124.0);
@@ -309,14 +309,22 @@ TEST_CASE("TR-07: B's beats land on A's beats in the window", "[transitions][TR-
     const auto r = eng::mashup(p.a, p.b, kSr, mp);
     REQUIRE(r.buffer.getNumSamples() > 0);
     const double ws = r.transition_start_sec, beat = 60.0 / 124.0;
+    // The onset detector's own offset on the unstretched pattern (≈ −25 ms).
+    double bias = 0.0;
+    {
+        const auto ref = drum_pattern(124.0, 20.0, kSr);
+        const auto on = an::detect_onsets(ref, kSr);
+        for (double t : on) bias += t - std::round(t / (beat / 2.0)) * beat / 2.0;
+        bias /= (double) on.size();
+    }
     const auto onsets = an::detect_onsets(r.buffer, kSr);
     int checked = 0;
     for (double t : onsets) {
         if (t < ws + 4 * beat || t > ws + 30 * beat) continue;   // where B is loud enough to detect
         const double k = std::round((t - ws) / (beat / 2.0));    // hats on eighths
-        const double err = std::abs(t - (ws + k * beat / 2.0));
-        INFO("onset " << t << " s, " << err * 1000.0 << " ms from A's grid");
-        CHECK(err <= 0.010 + 0.012);                              // ±10 ms + onset frame (512 / 44.1k)
+        const double err = std::abs(t - bias - (ws + k * beat / 2.0));
+        INFO("onset " << t << " s, " << err * 1000.0 << " ms from A's grid (detector offset " << bias * 1000.0 << " ms)");
+        CHECK(err <= 0.010);
         ++checked;
     }
     CHECK(checked >= 8);
@@ -362,3 +370,4 @@ TEST_CASE("TR-07: transition mode needs both analyses", "[transitions][TR-07]")
     mp.analysis_a = &p.ta;
     CHECK(eng::mashup(p.a, p.b, kSr, mp).buffer.getNumSamples() == 0);
 }
+

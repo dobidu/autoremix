@@ -495,6 +495,16 @@ run_mashup(juce::AudioFormatManager& fmt,
     const auto an_b = cache.lookup(stems_b_paths.source_hash);
     mp.analysis_a = an_a ? &*an_a : nullptr;
     mp.analysis_b = an_b ? &*an_b : nullptr;
+    // Transition mode (36-02): B takes over from A on the analyses' bars.
+    mp.mode            = params.mode;
+    mp.transition_type = params.transition_type;
+    mp.transition_bars = params.transition_bars;
+    mp.crossfade_curve = params.crossfade_curve;
+    mp.add_riser       = params.add_riser;
+    if (mp.mode == "transition" && (!an_a || !an_b)) {
+        result.error_message = "Analyse both tracks first";
+        return result;
+    }
 
     try {
         auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);

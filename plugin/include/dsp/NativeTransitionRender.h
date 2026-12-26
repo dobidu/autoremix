@@ -1,7 +1,16 @@
 #pragma once
-// Sequential A→B transition render (plan 36-02): STUB for the red run.
-// Included by NativeMashupEngine.h after MashupParams, MashupResult and
-// mashup_detail; do not include it on its own.
+// Sequential A→B transition render (plan 36-02, TR-07). Included by
+// NativeMashupEngine.h after MashupParams, MashupResult and mashup_detail; do
+// not include it on its own.
+//
+// A plays from its start; on the transition window (TR-08: A's outro against
+// B's intro, on the analyses' bar grids) B comes in with B's bar 0 on the
+// window's first downbeat, and after the window B plays on alone. Tempo and key
+// follow the overlay rules (A's tempo and key unless a target is set; the 36-01
+// auto ratio, shift and gain when switched on); B keeps one stretch for its
+// whole length. Each stem pair gets the transition (crossfade, bass swap,
+// echo-out, vocal echo-out, filter sweep); an optional riser leads into the
+// first downbeat after the window. Both analyses are required.
 
 #include "dsp/NativeTransitions.h"
 
@@ -10,8 +19,180 @@ namespace autoremix::dsp::engines {
 inline MashupResult mashup_transition(const separators::NativeStems& a, const separators::NativeStems& b,
                                       double sr, const MashupParams& p)
 {
-    (void) a; (void) b; (void) sr; (void) p;
-    return {};
+    namespace tr = transitions;
+    MashupResult result;
+    if (!p.analysis_a || !p.analysis_b || sr <= 0.0) return result;
+    const auto& ta = *p.analysis_a;
+    const auto& tb = *p.analysis_b;
+
+    // Targets, stretch, shift and gain: as in the overlay.
+    const double bpm_a = ta.tempo_bpm, bpm_b = tb.tempo_bpm;
+    const std::string key_a = ta.key, key_b = tb.key;
+    double target_bpm = p.has_target_bpm ? (double) p.target_bpm : bpm_a;
+    target_bpm *= (double) p.bpm_modifier;
+    const std::string target_key = p.target_key.empty() ? key_a : p.target_key;
+    auto ratio_for = [target_bpm](double bpm) {
+        if (bpm <= 0.0 || target_bpm <= 0.0) return 1.0;
+        return std::clamp(bpm / target_bpm, kMashupStretchMin, kMashupStretchMax);
+    };
+    const double ratio_b = p.auto_tempo_ratio && !p.has_target_bpm
+                         ? compat::tempo_ratio(bpm_a, bpm_b).ratio : 1.0;
+    const double stretch_a = ratio_for(bpm_a);
+    const double stretch_b = ratio_for(bpm_b * ratio_b);
+    const int delta_a = analysis::semitone_delta(key_a, target_key);
+    const int delta_b = p.auto_key_shift && p.target_key.empty()
+                      ? compat::best_key_shift(key_a, key_b).semitones
+                      : analysis::semitone_delta(key_b, target_key);
+    const double gain_db_b = p.auto_gain_match ? compat::main_section_gain_db(ta, tb) : 0.0;
+    const float  gain_lin_b = (float) std::pow(10.0, gain_db_b / 20.0);
+
+    // Window, in output samples.
+    const auto w = tr::transition_window(ta, tb, p.transition_bars);
+    if (w.bars <= 0) return result;
+    const auto& bars_a = ta.structure.bar_times;
+    const int ws = (int) std::llround(w.a_start_sec * stretch_a * sr);
+    const int we = (int) std::llround(w.a_end_sec * stretch_a * sr);
+    const int mid_bar = w.a_start_bar + w.bars / 2;
+    const int mid = mid_bar < (int) bars_a.size() ? (int) std::llround(bars_a[(size_t) mid_bar] * stretch_a * sr)
+                                                  : (ws + we) / 2;
+    const double bar_out = (double) (we - ws) / (double) w.bars;
+    const int beat = std::max(1, (int) std::llround(bar_out / std::max(1, ta.beats_per_bar)));
+    const double b0 = tb.structure.bar_times.empty() ? 0.0 : tb.structure.bar_times.front();
+    const long long b_place = std::llround(w.a_start_sec * stretch_a * sr - b0 * stretch_b * sr);   // B's sample 0
+    const int b_skip = b_place < 0 ? (int) -b_place : 0;
+    const int b_off = b_place < 0 ? 0 : (int) b_place;
+
+    const auto type = p.transition_type;
+    const auto curve = tr::curve_from(p.crossfade_curve);
+
+    // Aligned stems: A up to the window end, B placed at its offset.
+    struct StemPair { std::string name; juce::AudioBuffer<float> a, b; bool has_a = false, has_b = false; };
+    std::vector<StemPair> stems;
+    int total = 0, channels = 1;
+    for (const char* name_c : kMashupStemNames) {
+        StemPair sp;
+        sp.name = name_c;
+        const auto& src_a = mashup_detail::get_stem(a, sp.name);
+        const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, sp.name);
+        if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
+            sp.a = mashup_detail::align(src_a, sr, stretch_a, delta_a);
+            sp.a.applyGain(gain_a);
+            sp.has_a = true;
+            channels = std::max(channels, sp.a.getNumChannels());
+            total = std::max(total, std::min(we, sp.a.getNumSamples()));
+        }
+        const auto& src_b = mashup_detail::get_stem(b, sp.name);
+        const float gain_b = mashup_detail::lookup_gain(p.stem_gains_b, sp.name);
+        if (gain_b > 0.0f && src_b.getNumSamples() > 0) {
+            juce::AudioBuffer<float> bb;
+            bb.makeCopyOf(src_b);
+            if (p.highpass_b_hz > 0.0f)
+                bb = engines::detail::apply_iir_filter(
+                    bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
+            sp.b = mashup_detail::align(bb, sr, stretch_b, delta_b);
+            sp.b.applyGain(gain_b * gain_lin_b);
+            sp.has_b = true;
+            channels = std::max(channels, sp.b.getNumChannels());
+            total = std::max(total, b_off + std::max(0, sp.b.getNumSamples() - b_skip));
+        }
+        if (sp.has_a || sp.has_b) stems.push_back(std::move(sp));
+    }
+    if (stems.empty() || total <= 0) return result;
+
+    // Full-length buffers on the output timeline.
+    auto place = [&](const juce::AudioBuffer<float>& src, int at, int skip, int limit) {
+        juce::AudioBuffer<float> out(channels, total);
+        out.clear();
+        const int sc = src.getNumChannels();
+        for (int c = 0; c < channels; ++c) {
+            const float* x = src.getReadPointer(sc == 1 ? 0 : std::min(c, sc - 1));
+            float* y = out.getWritePointer(c);
+            for (int i = 0; skip + i < src.getNumSamples() && at + i < std::min(total, limit); ++i) y[at + i] = x[skip + i];
+        }
+        return out;
+    };
+    auto cut_after = [&](juce::AudioBuffer<float>& buf, int at) {
+        for (int c = 0; c < buf.getNumChannels(); ++c)
+            for (int i = std::max(0, at); i < buf.getNumSamples(); ++i) buf.getWritePointer(c)[i] = 0.0f;
+    };
+
+    juce::AudioBuffer<float> mixed(channels, total);
+    mixed.clear();
+    const int len = std::max(1, we - ws);
+    for (auto& sp : stems) {
+        if (sp.has_a) {
+            auto x = place(sp.a, 0, 0, we);
+            const bool echo = type == "echo_out" || (type == "vocal_echo_out" && sp.name == "vocals");
+            if (echo) {
+                tr::echo_out(x, sr, ws, mid, beat);
+                cut_after(x, we);
+            } else if (type == "bass_swap" && sp.name == "bass") {
+                tr::apply_swap(x, mid, beat, false);
+            } else {
+                if (type == "filter_sweep") tr::filter_sweep(x, sr, ws, len, true, 20.0, 2000.0);
+                tr::apply_curve(x, ws, len, curve, false, sr);
+            }
+            for (int c = 0; c < channels; ++c) mixed.addFrom(c, 0, x, c, 0, total);
+        }
+        if (sp.has_b) {
+            auto x = place(sp.b, b_off, b_skip, total);
+            if (type == "bass_swap" && sp.name == "bass") {
+                tr::apply_swap(x, mid, beat, true);
+            } else {
+                if (type == "filter_sweep") tr::filter_sweep(x, sr, ws, len, false, 200.0, 20000.0);
+                tr::apply_curve(x, ws, len, curve, true, sr);
+            }
+            for (int c = 0; c < channels; ++c) mixed.addFrom(c, 0, x, c, 0, total);
+        }
+    }
+
+    // Riser into the first downbeat after the window, 12 dB under the mix there.
+    if (p.add_riser) {
+        const int rbars = std::min(4, w.bars);
+        const int rlen = std::min(we, (int) std::llround(bar_out * rbars));
+        if (rlen > 0) {
+            const int rs = we - rlen;
+            const auto r = tr::riser_impact(rlen, (int) std::llround(bar_out), sr, 0x5eedu, channels);
+            double pm = 0.0, pr = 0.0;
+            for (int i = 0; i < rlen; ++i) {
+                pm += (double) mixed.getSample(0, rs + i) * mixed.getSample(0, rs + i);
+                pr += (double) r.getSample(0, i) * r.getSample(0, i);
+            }
+            const float g = pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
+                    mixed.addSample(c, rs + i, g * r.getSample(c, i));
+        }
+    }
+
+    if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {
+        TimePitchStretcher ps((int) sr, mixed.getNumChannels());
+        ps.setPitchSemitones((double) p.master_pitch_offset_semi);
+        mixed = ps.process(mixed);
+    }
+    if (p.master_reverb_mix > 0.0f)
+        mixed = engines::detail::apply_reverb(mixed, sr, p.master_reverb_mix, p.master_reverb_room, 0.5f, 1.0f);
+    analysis::normalize_lufs(mixed, sr, -14.0);
+
+    const int final_len = mixed.getNumSamples();
+    result.buffer               = std::move(mixed);
+    result.target_bpm           = target_bpm;
+    result.target_key           = target_key;
+    result.length_sec           = (double) final_len / sr;
+    result.source_bpm_a         = bpm_a;
+    result.source_bpm_b         = bpm_b;
+    result.source_key_a         = key_a;
+    result.source_key_b         = key_b;
+    result.stretch_factor_a     = stretch_a;
+    result.stretch_factor_b     = stretch_b;
+    result.semitone_shift_a     = delta_a;
+    result.semitone_shift_b     = delta_b;
+    result.tempo_ratio_b        = ratio_b;
+    result.gain_db_b            = gain_db_b;
+    result.transition_start_sec = (double) ws / sr;
+    result.transition_bars      = w.bars;
+    result.b_offset_sec         = (double) b_place / sr;
+    return result;
 }
 
 } // namespace autoremix::dsp::engines

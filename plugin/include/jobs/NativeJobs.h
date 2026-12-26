@@ -411,7 +411,9 @@ render_remix(juce::AudioFormatManager& fmt,
              const autoremix::StemPaths& stems,
              const autoremix::RemixParams& params,
              const std::filesystem::path& out_path,
-             const CancelToken& cancel)
+             const CancelToken& cancel,
+             autoremix::session::AnalysisCache cache = {},
+             std::vector<autoremix::dsp::analysis::CuePoint> user_cues = {})
 {
     autoremix::ProcessResult result;
     double sr = 0.0;
@@ -430,7 +432,11 @@ render_remix(juce::AudioFormatManager& fmt,
     try {
         // fmt is processor-owned and only used for createReaderFor(), which is
         // safe to call concurrently once formats are registered.
-        out_buf = autoremix::params::render_stems(std::move(native_stems), sr, preset, params, fmt);
+        // The cached analysis of the source (36-03): the structured engine
+        // places slots and samples by its sections and cues.
+        const auto track = cache.lookup(stems.source_hash);
+        out_buf = autoremix::params::render_stems(std::move(native_stems), sr, preset, params, fmt,
+                                                  track ? &*track : nullptr, user_cues);
     } catch (const std::exception& e) {
         result.error_message = std::string("engine exception: ") + e.what();
         return result;
@@ -501,7 +507,11 @@ run_mashup(juce::AudioFormatManager& fmt,
     mp.transition_bars = params.transition_bars;
     mp.crossfade_curve = params.crossfade_curve;
     mp.add_riser       = params.add_riser;
-    if (mp.mode == "transition" && (!an_a || !an_b)) {
+    // Arrangements (36-03) and phrase lock; user cues from the sources' sidecars.
+    mp.arrangement     = params.arrangement;
+    mp.phrase_lock     = params.phrase_lock;
+    const bool arranged = !mp.arrangement.empty() && mp.arrangement != "none";
+    if ((mp.mode == "transition" || arranged) && (!an_a || !an_b)) {
         result.error_message = "Analyse both tracks first";
         return result;
     }
@@ -509,7 +519,7 @@ run_mashup(juce::AudioFormatManager& fmt,
     try {
         auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);
         if (mr.buffer.getNumSamples() == 0) {
-            result.error_message = "Mashup produced empty buffer";
+            result.error_message = mr.note.empty() ? "Mashup produced empty buffer" : mr.note;
             return result;
         }
         if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }

@@ -23,6 +23,7 @@
 #include <juce_core/juce_core.h>
 
 #include "NativeAnalysis.h"
+#include "NativeTrackAnalysis.h"
 #include "NativePresetTypes.h"
 #include "NativeRemixEngines.h"     // chopped_and_screwed, mix_stems_equal, TimePitchStretcher
 #include "NativeSampleLibrary.h"
@@ -116,6 +117,35 @@ append_buffer(juce::AudioBuffer<float>& dst,
 
 } // namespace detail_structured
 
+/** Source bars of one arrangement slot. */
+struct SlotPlan {
+    int         start_bar   = 0;
+    int         length_bars = 0;
+    std::string anchor;          // what the slot's anchor resolved as (log)
+};
+
+/** Source bars of each slot (plan 36-03): label, N-th label and cue anchors on
+ *  the analysis' sections and cues, with fallbacks; length 0 = the section's
+ *  length, or up to the next cue with chop_at_cues. */
+inline std::vector<SlotPlan>
+plan_arrangement(const presets::StructureConfig& cfg, const analysis::SongStructure& song,
+                 const std::vector<analysis::Section>& sections = {},
+                 const std::vector<analysis::CuePoint>& user_cues = {})
+{
+    (void) sections; (void) user_cues;
+    std::vector<SlotPlan> plan;
+    for (const auto& slot : cfg.arrangement) {
+        SlotPlan sp;
+        sp.start_bar   = detail_structured::resolve_anchor(slot.source_anchor, song, 0);
+        sp.length_bars = slot.length_bars > 0
+            ? slot.length_bars
+            : std::max(4, song.num_bars / (int) cfg.arrangement.size());
+        sp.anchor = slot.source_anchor;
+        plan.push_back(sp);
+    }
+    return plan;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // structured_remix() — main entry point
 // ─────────────────────────────────────────────────────────────────────────────
@@ -124,8 +154,11 @@ inline juce::AudioBuffer<float>
 structured_remix(const separators::NativeStems& stems, double sr,
                  const RemixParams& p,
                  const presets::NativeRemixPreset& preset,
-                 juce::AudioFormatManager& fmt)
+                 juce::AudioFormatManager& fmt,
+                 const analysis::TrackAnalysis* track = nullptr,
+                 const std::vector<analysis::CuePoint>& user_cues = {})
 {
+    (void) track; (void) user_cues;
     // Fallback when structure is disabled or arrangement is empty
     if (!preset.structure.enabled || preset.structure.arrangement.empty())
         return chopped_and_screwed(stems, sr, p);
@@ -149,12 +182,11 @@ structured_remix(const separators::NativeStems& stems, double sr,
     juce::AudioBuffer<float> output(mix.getNumChannels(), 0);
     samples::ArrangementMap arrangement;   // source → output times (R-27)
 
-    for (const auto& slot : preset.structure.arrangement) {
-        const int start_bar  = detail_structured::resolve_anchor(
-            slot.source_anchor, song, 0);
-        const int length_bars = slot.length_bars > 0
-            ? slot.length_bars
-            : std::max(4, song.num_bars / (int) preset.structure.arrangement.size());
+    const auto plan = plan_arrangement(preset.structure, song);
+    for (size_t si = 0; si < plan.size(); ++si) {
+        const auto& slot = preset.structure.arrangement[si];
+        const int start_bar   = plan[si].start_bar;
+        const int length_bars = plan[si].length_bars;
 
         int src_start = 0, end_bar = 0;
         auto section = detail_structured::extract_bars(mix, sr, song,

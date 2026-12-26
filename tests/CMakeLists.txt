@@ -21,6 +21,7 @@ add_executable(autoremix_tests
   test_structure.cpp
   test_compatibility.cpp
   test_transitions.cpp
+  test_arrangements.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

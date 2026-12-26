@@ -232,3 +232,128 @@ TEST_CASE("TR-07: run_mashup renders a transition from cached analyses", "[mashu
     // A's 8 bars before the window, then B's 16 bars.
     CHECK(std::abs(out.getNumSamples() / sr - (ta.structure.bar_times[8] + tb.duration_sec)) < 0.5);
 }
+
+TEST_CASE("AR-01: run_mashup renders an arrangement from cached analyses", "[mashup][AR-01]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ar01");
+    const double sr = 44100.0;
+
+    auto analysis = [](double bpm, int bars) {
+        an::TrackAnalysis a;
+        const double bar = 240.0 / bpm;
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = bpm;
+        a.key = "C";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2, s3;
+        s1.label = "verse"; s1.start_bar = 0;  s1.end_bar = 8;
+        s2.label = "drop";  s2.start_bar = 8;  s2.end_bar = 16;
+        s3.label = "outro"; s3.start_bar = 16; s3.end_bar = bars;
+        a.sections = { s1, s2, s3 };
+        return a;
+    };
+    const auto ta = analysis(120.0, 24), tb = analysis(120.0, 24);
+    auto make = [&](const juce::String& tag, double seconds) {
+        autoremix::StemPaths sp;
+        const auto drums = dir.getChildFile(tag + "_drums.wav");
+        const auto other = dir.getChildFile(tag + "_other.wav");
+        const auto quiet = dir.getChildFile(tag + "_silent.wav");
+        REQUIRE(write_wav(drums, drum_pattern(120.0, seconds, sr), sr));
+        REQUIRE(write_wav(other, sine(440.0, seconds, sr, 0.3f), sr));
+        REQUIRE(write_wav(quiet, silence(seconds, sr), sr));
+        sp.vocals = sp.bass = quiet.getFullPathName().toStdString();
+        sp.drums = drums.getFullPathName().toStdString();
+        sp.other = other.getFullPathName().toStdString();
+        sp.valid = true;
+        sp.source_hash = std::string(tag.toStdString()) + "_hash";
+        return sp;
+    };
+    const auto sa = make("a", ta.duration_sec), sb = make("b", tb.duration_sec);
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.arrangement = "drum_swap";
+    autoremix::jobs::CancelToken cancel;
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+
+    const auto missing = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    CHECK_FALSE(missing.success);
+    CHECK(missing.error_message == "Analyse both tracks first");
+
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+    const auto ok = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(ok.error_message);
+    REQUIRE(ok.success);
+    const auto [out, out_sr] = read_wav(fmt, juce::File(juce::String(ok.output_path.string())));
+    CHECK(std::abs(out.getNumSamples() / sr - ta.duration_sec) < 0.1);   // A's timeline
+
+    p.arrangement = "half_time";   // 120 vs 120: too far apart for half-time
+    const auto far = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    CHECK_FALSE(far.success);
+    CHECK(far.error_message == "Tempos too far apart for half-time");
+}
+
+TEST_CASE("34-04: render_remix places a structured slot on the cached drop", "[remix][anchors]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("anchors");
+    const double sr = 44100.0;
+    const double bpm = 124.0, bar = 240.0 / bpm;
+    const int bars = 24;
+
+    an::TrackAnalysis ta;
+    ta.duration_sec = bar * bars;
+    ta.sample_rate = sr;
+    ta.tempo_bpm = bpm;
+    ta.key = "C";
+    ta.structure.bpm = bpm;
+    ta.structure.num_bars = bars;
+    ta.structure.duration_seconds = ta.duration_sec;
+    for (int i = 0; i < bars; ++i) ta.structure.bar_times.push_back(bar * i);
+    an::Section s1, s2, s3;
+    s1.label = "intro"; s1.start_bar = 0;  s1.end_bar = 6;
+    s2.label = "drop";  s2.start_bar = 6;  s2.end_bar = 18;
+    s3.label = "outro"; s3.start_bar = 18; s3.end_bar = bars;
+    ta.sections = { s1, s2, s3 };
+
+    autoremix::StemPaths sp;
+    const auto drums = dir.getChildFile("drums.wav");
+    const auto quiet = dir.getChildFile("silent.wav");
+    REQUIRE(write_wav(drums, drum_pattern(bpm, ta.duration_sec, sr), sr));
+    REQUIRE(write_wav(quiet, silence(ta.duration_sec, sr), sr));
+    sp.vocals = sp.bass = sp.other = quiet.getFullPathName().toStdString();
+    sp.drums = drums.getFullPathName().toStdString();
+    sp.valid = true;
+    sp.source_hash = "anchors_hash";
+
+    namespace pre = autoremix::dsp::presets;
+    pre::NativeRemixPreset preset;
+    preset.id = "anchor_test";
+    preset.name = "anchor test";
+    preset.engine = "structured_remix";
+    preset.structure.enabled = true;
+    pre::ArrangementSlot slot;
+    slot.source_anchor = "drop";
+    slot.length_bars = 0;
+    preset.structure.arrangement = { slot };
+    autoremix::RemixParams params;
+    params.engine_id = "anchor_test";
+
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sp.source_hash, ta).wasOk());
+    autoremix::jobs::CancelToken cancel;
+    const auto out_path = std::filesystem::path(dir.getChildFile("out.wav").getFullPathName().toStdString());
+    const auto r = autoremix::jobs::render_remix(fmt, { preset }, sp, params, out_path, cancel, cache);
+    INFO(r.error_message);
+    REQUIRE(r.success);
+    const auto [out, out_sr] = read_wav(fmt, juce::File(juce::String(r.output_path.string())));
+    INFO("length " << out.getNumSamples() / sr << " s, drop " << 12 * bar << " s");
+    CHECK(std::abs(out.getNumSamples() / sr - 12 * bar) < 0.05);
+}

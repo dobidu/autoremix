@@ -62,6 +62,13 @@ struct MashupParams {
     int         transition_bars = 0;             // 0 = from the sections
     std::string crossfade_curve = "equal_power"; // linear | equal_power | s_curve | cut
     bool        add_riser       = false;
+    // Plan 36-03: arrangement templates on top of the mode (both analyses
+    // needed): none | drum_swap | vocal_over_instrumental | half_time (overlay)
+    // | breakdown_to_drop (transition). phrase_lock puts B's downbeats on A's
+    // in the overlay (always on for the overlay arrangements).
+    std::string arrangement = "none";
+    bool        phrase_lock = false;
+    std::vector<analysis::CuePoint> cues_a, cues_b;   // user cues (phrase lock anchors)
 };
 
 struct MashupResult {
@@ -84,6 +91,7 @@ struct MashupResult {
     double      transition_start_sec = 0.0;
     int         transition_bars      = 0;
     double      b_offset_sec         = 0.0;
+    std::string note;                      // arrangement fallbacks / why nothing was rendered
 };
 
 namespace mashup_detail {
@@ -134,6 +142,7 @@ align(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis)
 
 } // namespace autoremix::dsp::engines
 
+#include "NativeArrangements.h"
 #include "NativeTransitionRender.h"
 
 namespace autoremix::dsp::engines {
@@ -144,6 +153,13 @@ mashup(const separators::NativeStems& a,
        double sr,
        const MashupParams& p)
 {
+    const bool arranged = !p.arrangement.empty() && p.arrangement != "none";
+    if (arranged && (!p.analysis_a || !p.analysis_b)) {
+        MashupResult none;
+        none.note = "Analyse both tracks first";
+        return none;
+    }
+    if (p.arrangement == "breakdown_to_drop") return mashup_breakdown_to_drop(a, b, sr, p);
     if (p.mode == "transition") return mashup_transition(a, b, sr, p);
 
     MashupResult result;

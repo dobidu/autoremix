@@ -230,7 +230,9 @@ inline bool param_applies(const std::string& engine, std::string_view param_id)
 inline juce::AudioBuffer<float> render_stems(sep::NativeStems stems, double sr,
                                              const pre::NativeRemixPreset* preset,
                                              const autoremix::RemixParams& p,
-                                             juce::AudioFormatManager& fmt)
+                                             juce::AudioFormatManager& fmt,
+                                             const autoremix::dsp::analysis::TrackAnalysis* track = nullptr,
+                                             const std::vector<autoremix::dsp::analysis::CuePoint>& user_cues = {})
 {
     const auto g = effective_gains(p);
     juce::AudioBuffer<float>* parts[4] = { &stems.vocals, &stems.drums, &stems.bass, &stems.other };
@@ -248,7 +250,7 @@ inline juce::AudioBuffer<float> render_stems(sep::NativeStems stems, double sr,
     else if (engine == "effect_chain" && preset)
         out = eng::process_effect_chain(stems, override_chain(preset->effects, base, p), preset->stem_mix, sr);
     else if (engine == "structured_remix" && preset)
-        out = eng::structured_remix(stems, sr, ep, *preset, fmt);
+        out = eng::structured_remix(stems, sr, ep, *preset, fmt, track, user_cues);
     else
         out = eng::chopped_and_screwed(stems, sr, ep);
 

@@ -47,8 +47,11 @@ struct SamplePlacement {
 inline double
 resolve_placement(const std::string& anchor,
                   const analysis::SongStructure& song,
-                  const SampleEntry& entry)
+                  const SampleEntry& entry,
+                  const std::vector<analysis::Section>* sections = nullptr,
+                  const std::vector<analysis::CuePoint>* user_cues = nullptr)
 {
+    (void) sections; (void) user_cues;
     if (anchor == "pre_drop") {
         if (song.energy_peaks.empty()) return 0.0;
         const int bar = std::max(0, song.energy_peaks[0] - 2);
@@ -147,8 +150,11 @@ inline double
 resolve_output_placement(const std::string& anchor,
                          const analysis::SongStructure& song,
                          const ArrangementMap& map,
-                         const SampleEntry& entry)
+                         const SampleEntry& entry,
+                         const std::vector<analysis::Section>* sections = nullptr,
+                         const std::vector<analysis::CuePoint>* user_cues = nullptr)
 {
+    (void) sections; (void) user_cues;
     auto output_bar = [&](long n) {
         if (n < 0 || n >= (long) map.out_bar_times.size()) return -1.0;
         return map.out_bar_times[(size_t) n];

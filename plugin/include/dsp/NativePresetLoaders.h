@@ -281,6 +281,7 @@ parse_remix_preset(const nlohmann::json& j)
     if (j.contains("structure") && j["structure"].is_object()) {
         const auto& s = j["structure"];
         out.structure.enabled = s.value("enabled", false);
+        out.structure.chop_at_cues = s.value("chop_at_cues", false);
 
         if (s.contains("arrangement") && s["arrangement"].is_array()) {
             for (const auto& slot_j : s["arrangement"]) {

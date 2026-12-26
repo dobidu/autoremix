@@ -78,6 +78,11 @@ struct MashupParams {
     int         transition_bars = 0;
     std::string crossfade_curve = "equal_power";
     bool        add_riser       = false;
+    // Plan 36-03: arrangement template (none | drum_swap |
+    // vocal_over_instrumental | half_time | breakdown_to_drop) and the opt-in
+    // phrase lock of the overlay.
+    std::string arrangement = "none";
+    bool        phrase_lock = false;
 };
 
 // --- Mashup preset metadata ---

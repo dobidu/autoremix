@@ -53,6 +53,10 @@ struct StructureConfig {
     // Ordered sequence of sections to assemble
     std::vector<ArrangementSlot> arrangement;
 
+    // Plan 36-03 (former 34-04): a slot with length_bars 0 ends at the next cue
+    // (user + auto) after its start instead of the automatic length.
+    bool chop_at_cues = false;
+
     // Scratch config (Phase 34 implementation; parsed here for schema completeness)
     struct ScratchConfig {
         bool        enabled       = false;

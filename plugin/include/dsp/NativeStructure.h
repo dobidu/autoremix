@@ -502,6 +502,35 @@ inline std::vector<Section> label_sections(const Segmentation& seg, int num_bars
     return out;
 }
 
+// ── Structure anchors (plan 36-03, former 34-04) ────────────────────────────
+
+/** A resolved anchor: the start bar and, for a section, its length. */
+struct AnchorHit {
+    int  bar         = -1;   // -1 = not found
+    int  length_bars = 0;    // section length (label anchors), 0 otherwise
+    bool known_form  = false; // "<label>", "<label>:N" or "cue:NAME"
+};
+
+/** "<label>" / "<label>:N" (N-th, 1-based; intro | verse | build | drop |
+ *  breakdown | outro) → that section's start and length; "cue:NAME" → the bar
+ *  at the cue (user cues first, then auto cues; case-insensitive). Any other
+ *  anchor: known_form false. */
+inline AnchorHit resolve_section_anchor(const std::string& anchor, const std::vector<Section>& secs,
+                                        const std::vector<double>& bar_times,
+                                        const std::vector<CuePoint>& user_cues,
+                                        const std::vector<CuePoint>& auto_cues)
+{
+    (void) anchor; (void) secs; (void) bar_times; (void) user_cues; (void) auto_cues;
+    return {};
+}
+
+/** First bar after `after_bar` that holds a cue (user or auto); -1 = none. */
+inline int next_cue_bar(const std::vector<double>& bar_times, const std::vector<CuePoint>& cues, int after_bar)
+{
+    (void) bar_times; (void) cues; (void) after_bar;
+    return -1;
+}
+
 /** Group letter: 0 → "A". */
 inline std::string group_name(int g) { return std::string(1, (char) ('A' + (g % 26))); }
 

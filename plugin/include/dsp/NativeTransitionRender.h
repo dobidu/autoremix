@@ -195,4 +195,14 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
     return result;
 }
 
+/** AR-04 (plan 36-03): A's breakdown / build with a riser, A's low end out
+ *  over the window's last 2 bars and an echo-out at its end, where B lands on
+ *  its drop. Both analyses are required. */
+inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, const separators::NativeStems& b,
+                                             double sr, const MashupParams& p)
+{
+    (void) a; (void) b; (void) sr; (void) p;
+    return {};
+}
+
 } // namespace autoremix::dsp::engines

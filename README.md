@@ -261,6 +261,20 @@ flowchart LR
     M --> L[LUFS normalise] --> O[(mashup.wav)]
 ```
 
+When a track has been analysed (see [Track analysis](#track-analysis)), the mashup takes its tempo
+and key from that analysis instead of estimating them again from the stems.
+
+**Compatibility and auto match (engine only, no UI yet).** `NativeCompatibility.h` compares two
+analyses and returns a 0–1 score with one plain-language reason for each of five terms: harmony
+(chroma match after the suggested key shift), rhythm (stretch needed and onsets per beat), low-end
+clash, vocal fit and energy of the main sections (the drops, or the loudest third of the sections).
+It also suggests a key shift for B within ±3 semitones on the wheel of fifths, a tempo ratio
+(½, ¾, 1, 4⁄3 or 2, so an 85 BPM track plays against a 170 BPM one without being stretched), which
+track gives the vocal, and a gain for B that matches the two tracks' main sections. The mashup
+engine applies the tempo ratio, key shift and gain only when `auto_tempo_ratio`, `auto_key_shift`
+or `auto_gain_match` is on; all three are off by default and a target BPM or key set by the user
+wins. The weights are set by hand. The score is not shown in the plugin yet.
+
 ---
 
 ## Custom presets
@@ -434,7 +448,7 @@ flowchart LR
 | Area | What is measured | Header |
 |---|---|---|
 | Rhythm | Tempo with an octave alternative, beats tracked by dynamic programming (they follow drift), bar 1, 3/4 vs 4/4, 4-bar phrases. Audio with no attacks gets a low tempo confidence | `NativeAnalysis.h`, `NativeRhythm.h` |
-| Harmony | Tuning offset from A = 440 Hz, key from the harmonic part of the spectrum (after a harmonic/percussive split), its place on the wheel of fifths | `NativeHarmony.h` |
+| Harmony | Tuning offset from A = 440 Hz, key from the harmonic part of the spectrum (after a harmonic/percussive split), its place on the wheel of fifths, the mean chroma (12 pitch classes) | `NativeHarmony.h` |
 | Loudness | EBU R128 integrated, short-term maximum, loudness range, true peak | `NativeLoudness.h` |
 | Timbre | Per bar: low / mid / high shares, percussive share, level, onsets per second, an energy score, vocal presence | `NativeTimbre.h` |
 | Structure | Section boundaries where the harmony, timbre or level changes for good (bar self-similarity, snapped to phrases), repeated sections grouped, labels: intro, verse, build, drop, breakdown, outro. One auto cue per section | `NativeStructure.h` |
@@ -443,6 +457,9 @@ Stage 2 replaces the mix's key with the stems' key and the mix's vocal guess wit
 stem, and labels the same sections again from the drums, bass and vocal stems' energy. The mix's
 values stay in the result next to them. The JSON in the cache is versioned: a result from
 another analysis version is worked out again.
+
+Two analyses can be compared for a mashup (`NativeCompatibility.h`): see
+[Mashup templates](#mashup-templates).
 
 **Threading rules.** These were enforced during the v5.0 release audit:
 

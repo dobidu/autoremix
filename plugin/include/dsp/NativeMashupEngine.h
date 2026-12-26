@@ -3,7 +3,8 @@
 //
 // Pairwise mashup: take two NativeStems (already separated, same sample
 // rate), tempo-match and key-match both tracks to the targets (default: A's
-// tempo and key, so A is left as is),
+// tempo and key, so A is left as is; plan 36-01 adds an opt-in auto tempo
+// ratio, key shift and gain match for B),
 // apply per-stem gains, sum, optional master pitch + reverb, normalize LUFS.
 // Returns a single mixed buffer + diagnostic metadata.
 
@@ -120,10 +121,11 @@ mashup(const separators::NativeStems& a,
 
     // Unknown tempo = 0, unknown key = "" (34.5-04 estimators). A track
     // whose tempo or key is unknown is not stretched or shifted.
-    const double bpm_a = analysis::estimate_tempo(mix_a, sr).bpm;
-    const double bpm_b = analysis::estimate_tempo(mix_b, sr).bpm;
-    const std::string key_a = analysis::estimate_key(mix_a, sr).key;
-    const std::string key_b = analysis::estimate_key(mix_b, sr).key;
+    // A cached analysis gives the tempo and key the UI shows (36-01).
+    const double bpm_a = p.analysis_a ? p.analysis_a->tempo_bpm : analysis::estimate_tempo(mix_a, sr).bpm;
+    const double bpm_b = p.analysis_b ? p.analysis_b->tempo_bpm : analysis::estimate_tempo(mix_b, sr).bpm;
+    const std::string key_a = p.analysis_a ? p.analysis_a->key : analysis::estimate_key(mix_a, sr).key;
+    const std::string key_b = p.analysis_b ? p.analysis_b->key : analysis::estimate_key(mix_b, sr).key;
 
     // 2. Targets
     double target_bpm = p.has_target_bpm ? (double) p.target_bpm : bpm_a;
@@ -137,12 +139,25 @@ mashup(const separators::NativeStems& a,
         if (bpm <= 0.0 || target_bpm <= 0.0) return 1.0;
         return std::clamp(bpm / target_bpm, kMashupStretchMin, kMashupStretchMax);
     };
+    // Auto tempo ratio (TS-02): B's beats counted × ratio, so a half-time B
+    // is not stretched to double speed. A user target tempo turns it off.
+    const double ratio_b = p.auto_tempo_ratio && !p.has_target_bpm
+                         ? compat::tempo_ratio(bpm_a, bpm_b).ratio : 1.0;
     const double stretch_a = ratio_for(bpm_a);
-    const double stretch_b = ratio_for(bpm_b);
+    const double stretch_b = ratio_for(bpm_b * ratio_b);
 
-    // Key shift for both tracks (R-09); 0 when either key is unknown.
+    // Key shift for both tracks (R-09); 0 when either key is unknown. Auto
+    // key shift (SG-01) moves B only, within ±3 semitones; a user target key
+    // turns it off.
     const int delta_a = analysis::semitone_delta(key_a, target_key);
-    const int delta_b = analysis::semitone_delta(key_b, target_key);
+    const int delta_b = p.auto_key_shift && p.target_key.empty()
+                      ? compat::best_key_shift(key_a, key_b).semitones
+                      : analysis::semitone_delta(key_b, target_key);
+
+    // Auto gain match (EN-01): B's main sections to A's loudness.
+    const double gain_db_b = p.auto_gain_match && p.analysis_a && p.analysis_b
+                           ? compat::main_section_gain_db(*p.analysis_a, *p.analysis_b) : 0.0;
+    const float  gain_lin_b = (float) std::pow(10.0, gain_db_b / 20.0);
 
     // One RubberBand pass for tempo + pitch together.
     auto align = [sr](const juce::AudioBuffer<float>& src, double ratio, int semis) {
@@ -189,7 +204,7 @@ mashup(const separators::NativeStems& a,
                             sr, (float) p.highpass_b_hz));
                 }
                 bb = align(bb, stretch_b, delta_b);
-                bb.applyGain(gain_b);
+                bb.applyGain(gain_b * gain_lin_b);
                 all_processed.push_back(std::move(bb));
             }
         }
@@ -255,6 +270,8 @@ mashup(const separators::NativeStems& a,
     result.stretch_factor_b  = stretch_b;
     result.semitone_shift_a  = delta_a;
     result.semitone_shift_b  = delta_b;
+    result.tempo_ratio_b     = ratio_b;
+    result.gain_db_b         = gain_db_b;
     return result;
 }
 

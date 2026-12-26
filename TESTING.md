@@ -42,6 +42,10 @@ Scratch tools (not run by ctest):
 ./build-release/tests/scratch/section_overlay out_dir song.flac [htdemucs.onnx]
 # Tempo, confidence, onset skew and active-frame share per file of a list.
 ./build-release/tests/scratch/section_overlay --tempo list.tsv
+# Compatibility of track pairs: score, the five terms with their reasons, key shift,
+# tempo ratio, roles and gain for B. list.tsv: "<A path>\t<B path>" per line; stage-1
+# analyses are cached as JSON in out_dir.
+./build-release/tests/scratch/pair_report out_dir list.tsv
 ```
 
 ## 2. Release bundle check

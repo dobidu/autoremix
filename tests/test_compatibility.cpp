@@ -161,8 +161,10 @@ TEST_CASE("TS-02: tempo ratio with the least stretch", "[compat][TS-02]")
     CHECK_FALSE(u.known);
     CHECK(u.ratio == 1.0);
     CHECK(u.stretch == 0.0);
-    // A ratio other than 1 has to save at least 5 % of stretch.
-    CHECK(cp::tempo_ratio(120, 100).ratio == 1.0);
+    // A ratio other than 1 has to save at least 5 % of stretch: 103 × 4⁄3 is
+    // closer to 120 than 103 is, but not by enough.
+    CHECK(cp::tempo_ratio(120, 103).ratio == 1.0);
+    CHECK(std::abs(cp::tempo_ratio(120, 100).ratio - 4.0 / 3.0) < 1e-9);
 }
 
 // ── AC-3: score and reasons (SG-02) ─────────────────────────────────────────
@@ -182,8 +184,16 @@ TEST_CASE("SG-02: same chords beat a fifth and a fifth beats a tritone", "[compa
 
     const auto c170 = progression_analysis(0, 170.0);
     const auto c85  = progression_analysis(0, 85.0);
-    const double same170 = cp::compatibility(c170, c170).score;
-    const double half = cp::compatibility(c170, c85).score;
+    // Score without the vocal-fit term: the stage-1 vocal heuristic reads the
+    // two synthetic renderings differently (vocal fit is checked in SG-03).
+    auto without_vocal = [](const cp::Compatibility& c) {
+        double s = 0.0, w = 0.0;
+        for (const auto& t : c.terms)
+            if (t.name != "vocal_fit") { s += t.weight * t.value; w += t.weight; }
+        return s / w;
+    };
+    const double same170 = without_vocal(cp::compatibility(c170, c170));
+    const double half = without_vocal(cp::compatibility(c170, c85));
     INFO("170/170 " << same170 << ", 170/85 " << half);
     CHECK(same170 > 0.0);
     CHECK(std::abs(half - same170) <= 0.05);
@@ -196,6 +206,11 @@ TEST_CASE("SG-02: same chords beat a fifth and a fifth beats a tritone", "[compa
     REQUIRE(rb.has_value());
     CHECK(ra->chroma == c120.chroma);
     CHECK(std::abs(cp::compatibility(*ra, *rb).score - fifth) < 1e-9);
+    // Version 4 entries (no chroma) are computed again.
+    CHECK(an::kAnalysisVersion == 5);
+    auto v4 = an::to_json(c120);
+    v4["analysis_version"] = 4;
+    CHECK_FALSE(an::from_json(v4).has_value());
 }
 
 TEST_CASE("SG-02: every term has a reason and unknown inputs are neutral", "[compat][SG-02]")

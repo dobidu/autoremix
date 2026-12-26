@@ -52,6 +52,7 @@ struct KeyEstimate {
     std::string key;                // "C", "Am", ... ; empty = unknown
     double      confidence   = 0.0; // 0..1
     double      tuning_cents = 0.0; // deviation of the pitch grid from A = 440 Hz
+    std::array<float, 12> chroma{};  // mean chroma the key was read from (C first, L1); zeros = none
 };
 
 // ── HPSS ────────────────────────────────────────────────────────────────────
@@ -291,8 +292,10 @@ inline KeyEstimate estimate_key(const juce::AudioBuffer<float>& audio, double sr
     const auto mag = harmony_detail::key_spectrum(mono, sr, o.harmonic_only, o.median_frames);
     if (mag.empty()) return out;
     const double tuning = o.tuning ? harmony_detail::tuning_of(mag, sr) : 0.0;
-    out = key_from_chroma(harmony_detail::chroma_of(mag, sr, tuning, o.bass_weight), o.profile);
+    const auto chroma = harmony_detail::chroma_of(mag, sr, tuning, o.bass_weight);
+    out = key_from_chroma(chroma, o.profile);
     out.tuning_cents = tuning;
+    out.chroma = chroma;
     return out;
 }
 

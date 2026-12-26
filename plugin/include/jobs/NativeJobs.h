@@ -453,7 +453,8 @@ run_mashup(juce::AudioFormatManager& fmt,
            const autoremix::StemPaths& stems_a_paths,
            const autoremix::StemPaths& stems_b_paths,
            const autoremix::MashupParams& params,
-           const CancelToken& cancel)
+           const CancelToken& cancel,
+           autoremix::session::AnalysisCache cache = {})
 {
     autoremix::MashupResult result;
     double sr_a = 0.0, sr_b = 0.0;
@@ -485,6 +486,15 @@ run_mashup(juce::AudioFormatManager& fmt,
     mp.master_reverb_mix        = params.master_reverb_mix;
     mp.master_reverb_room       = params.master_reverb_room;
     mp.highpass_b_hz            = params.highpass_b_hz;
+    mp.auto_tempo_ratio         = params.auto_tempo_ratio;
+    mp.auto_key_shift           = params.auto_key_shift;
+    mp.auto_gain_match          = params.auto_gain_match;
+    // Cached analyses of the source files (36-01): the engine takes tempo and
+    // key from them, and the auto match needs them.
+    const auto an_a = cache.lookup(stems_a_paths.source_hash);
+    const auto an_b = cache.lookup(stems_b_paths.source_hash);
+    mp.analysis_a = an_a ? &*an_a : nullptr;
+    mp.analysis_b = an_b ? &*an_b : nullptr;
 
     try {
         auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);

@@ -67,6 +67,11 @@ struct MashupParams {
     float master_reverb_mix        = 0.0f;
     float master_reverb_room       = 0.5f;
     float highpass_b_hz            = 0.0f;
+    // Plan 36-01: opt-in auto match of B (tempo ratio, key shift within ±3,
+    // main-section gain). Off until the Phase 38 UI; a user target wins.
+    bool auto_tempo_ratio = false;
+    bool auto_key_shift   = false;
+    bool auto_gain_match  = false;
 };
 
 // --- Mashup preset metadata ---

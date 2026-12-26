@@ -11,7 +11,7 @@ AGPL-3.0-or-later (JUCE 8 under AGPLv3). Build: CMake + Ninja.
 - plugin/include/dsp/ → header-only DSP, no UI:
   - separators: NativeAlgorithmicSeparator, NativeDemucsSeparator (+ OrtLoader, ModelDownloader)
   - engines: NativeRemixEngines (C&S, slowed+reverb, DnB), NativeEffectChainEngine + NativeEffectOps (preset op chains), NativeStructuredRemixEngine, NativeMashupEngine
-  - analysis: NativeTrackAnalysis (TrackAnalysis result, stage 1 mix / stage 2 stems, JSON) over NativeAnalysis (tempo, beats, onsets), NativeRhythm (bar 1, meter, phrases), NativeHarmony (HPSS, tuning, key, wheel), NativeLoudness (R128), NativeTimbre (per-bar curves), NativeStructure (sections, labels, groups); NativeCueReader / NativeCueSidecar
+  - analysis: NativeTrackAnalysis (TrackAnalysis result, stage 1 mix / stage 2 stems, JSON) over NativeAnalysis (tempo, beats, onsets), NativeRhythm (bar 1, meter, phrases), NativeHarmony (HPSS, tuning, key, wheel), NativeLoudness (R128), NativeTimbre (per-bar curves), NativeStructure (sections, labels, groups); NativeCompatibility (pair score + reasons, key shift, tempo ratio, roles, gain); NativeCueReader / NativeCueSidecar
   - support: TimePitchStretcher (RubberBand), NativeResample, NativeStemMix, NativeRandom, NativeSampleEngine/Library, NativePresetLoaders/Types
 - plugin/include/jobs/ → JobRunner (background jobs, cancel tokens) + NativeJobs (separate / remix / mashup jobs)
 - plugin/include/audio/ClipPlayer.h → preview playback on the audio thread

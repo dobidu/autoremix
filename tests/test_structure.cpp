@@ -141,7 +141,7 @@ TEST_CASE("AN-12: section labels and groups of a song form", "[structure][AN-12]
 
 TEST_CASE("AN-12: sections survive JSON; v3 analyses are recomputed", "[structure][analysis-model]")
 {
-    CHECK(an::kAnalysisVersion == 4);
+    CHECK(an::kAnalysisVersion >= 4);
     const double sr = 44100.0;
     const auto f = song_form({ { "intro", 4 }, { "verse", 8 }, { "drop", 8 }, { "outro", 4 } }, 120.0, sr);
     auto a = an::analyze_mix(f.mix, sr);

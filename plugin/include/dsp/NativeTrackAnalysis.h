@@ -28,7 +28,15 @@ namespace autoremix::dsp::analysis {
 
 /** Bump when the analysis changes: cached results of another version are
  *  ignored and computed again. */
-inline constexpr int kAnalysisVersion = 4;   // 2: rhythm (35-02), 3: harmony + timbre (35-03), 4: sections (35-04)
+inline constexpr int kAnalysisVersion = 5;   // 2: rhythm (35-02), 3: harmony + timbre (35-03), 4: sections (35-04), 5: chroma (36-01)
+
+/** The chroma as stored: empty when nothing was measured. */
+inline std::vector<float> stored_chroma(const std::array<float, 12>& c)
+{
+    float sum = 0.0f;
+    for (float v : c) sum += v;
+    return sum > 0.0f ? std::vector<float>(c.begin(), c.end()) : std::vector<float>{};
+}
 
 struct TrackAnalysis {
     int    analysis_version = kAnalysisVersion;
@@ -171,6 +179,7 @@ inline TrackAnalysis analyze_mix(const juce::AudioBuffer<float>& audio, double s
     a.key_minor = wheel.minor;
     a.mix_key            = a.key;
     a.mix_key_confidence = a.key_confidence;
+    a.chroma             = stored_chroma(key.chroma);
     if (stop()) return a;
     a.loudness = loudness::measure(audio, sr);
     if (stop()) return a;
@@ -235,6 +244,7 @@ inline void refine_with_stems(TrackAnalysis& a, const juce::AudioBuffer<float>& 
     const auto k = estimate_key(tonal, sr, stem_key_options());
     a.stem_key            = k.key;
     a.stem_key_confidence = k.confidence;
+    a.stem_chroma         = stored_chroma(k.chroma);
     if (!k.key.empty()) {
         a.key            = k.key;
         a.key_confidence = k.confidence;
@@ -323,7 +333,8 @@ inline nlohmann::json to_json(const TrackAnalysis& a)
                    { "tuning_cents", a.tuning_cents }, { "wheel", a.key_wheel }, { "minor", a.key_minor },
                    { "stems_name", a.stem_key }, { "stems_confidence", a.stem_key_confidence },
                    { "mix_name", a.mix_key }, { "mix_confidence", a.mix_key_confidence },
-                   { "source", a.key_source } } },
+                   { "source", a.key_source },
+                   { "chroma", a.chroma }, { "stems_chroma", a.stem_chroma } } },
         { "curves", {
             { "low", a.curves.low }, { "mid", a.curves.mid }, { "high", a.curves.high },
             { "low_mean", a.curves.low_mean }, { "mid_mean", a.curves.mid_mean }, { "high_mean", a.curves.high_mean },
@@ -383,6 +394,8 @@ inline std::optional<TrackAnalysis> from_json(const nlohmann::json& j)
         a.mix_key             = j.at("key").at("mix_name").get<std::string>();
         a.mix_key_confidence  = j.at("key").at("mix_confidence").get<double>();
         a.key_source          = j.at("key").at("source").get<std::string>();
+        a.chroma              = vec<float>(j.at("key"), "chroma");
+        a.stem_chroma         = vec<float>(j.at("key"), "stems_chroma");
         const auto& cv = j.at("curves");
         a.curves.low       = vec<float>(cv, "low");
         a.curves.mid       = vec<float>(cv, "mid");

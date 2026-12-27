@@ -5,6 +5,7 @@
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
 #include "ScreenBase.h"
+#include "dsp/NativeSuggestions.h"
 #include "params/ParamLayout.h"
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,6 +14,9 @@
 //   bass, other) with an individual volume slider (0–2×). Mashup output =
 //   sum of all 8 stems × their gains, with B time-stretched + pitch-shifted
 //   to match track A's BPM and key (or user-specified targets).
+//   Suggestions (plan 36-04): ranked from both tracks' analyses; Apply writes
+//   them into the host parameters (one undo step), Preview renders the
+//   transition ±8 bars and plays it here. Phase 38 redesigns this screen.
 // ─────────────────────────────────────────────────────────────────────────────
 class ScreenMashup : public ScreenBase,
                      private juce::Timer {
@@ -122,9 +126,47 @@ public:
         target_bpm_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
         target_bpm_slider_.setRange(40.0, 200.0, 0.5);
         target_bpm_slider_.setTextValueSuffix(" BPM");
+        target_bpm_slider_.setComponentID("target_bpm");
+        target_bpm_slider_.setTooltip("Leave it on A's tempo to let the mashup follow A (and the suggestions' tempo match)");
         target_bpm_slider_.onValueChange = [this] {
             ctx_.mashup_target_bpm = (float)target_bpm_slider_.getValue();
         };
+
+        // ── Suggestions (36-04)
+        addAndMakeVisible(suggest_lbl_);
+        suggest_lbl_.setText("SUGGESTION", juce::dontSendNotification);
+        suggest_lbl_.setFont(AR::font(AR::FontRole::section_label));
+        suggest_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+
+        addAndMakeVisible(suggest_combo_);
+        suggest_combo_.setComponentID("suggestion_list");
+        suggest_combo_.setTooltip("Ideas for this pair, best first, from both tracks' analyses");
+        suggest_combo_.onChange = [this] { showReasons(); };
+
+        addAndMakeVisible(reasons_lbl_);
+        reasons_lbl_.setComponentID("suggestion_reasons");
+        reasons_lbl_.setFont(AR::font(AR::FontRole::secondary));
+        reasons_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        reasons_lbl_.setJustificationType(juce::Justification::topLeft);
+        reasons_lbl_.setMinimumHorizontalScale(1.0f);
+
+        addAndMakeVisible(apply_btn_);
+        apply_btn_.setButtonText("Apply");
+        apply_btn_.setTooltip("Set the mashup to this suggestion (Ctrl+Z undoes it)");
+        apply_btn_.onClick = [this] { applySuggestion(); };
+
+        addAndMakeVisible(preview_btn_);
+        preview_btn_.setButtonText("Preview");
+        preview_btn_.setComponentID("ghost");
+        preview_btn_.setTooltip("Render only the transition and 8 bars each side, and play it");
+        preview_btn_.onClick = [this] { handlePreview(); };
+
+        initChoice(mode_lbl_,        "MODE",        mode_combo_,        autoremix::params::id::mash_mode,
+                   autoremix::params::kMashModeNames.data(), (int) autoremix::params::kMashModeNames.size());
+        initChoice(arrangement_lbl_, "ARRANGEMENT", arrangement_combo_, autoremix::params::id::mash_arrangement,
+                   autoremix::params::kArrangementNames.data(), (int) autoremix::params::kArrangementNames.size());
+        initChoice(transition_lbl_,  "TRANSITION",  transition_combo_,  autoremix::params::id::mash_transition,
+                   autoremix::params::kTransitionNames.data(), (int) autoremix::params::kTransitionNames.size());
 
         addAndMakeVisible(target_key_lbl_);
         target_key_lbl_.setText("TARGET KEY", juce::dontSendNotification);
@@ -204,6 +246,7 @@ public:
         }
 
         populateTemplateCombo();
+        refreshSuggestions();
 
         status_lbl_.setVisible(false);
         generate_btn_.setEnabled(true);
@@ -216,7 +259,7 @@ public:
         auto bounds = getLocalBounds();
         const int divX = bounds.getCentreX();
         g.setColour(juce::Colour(AR::SURFACE));
-        g.drawLine((float)divX, (float)kHeaderH,
+        g.drawLine((float)divX, (float)divider_top_,
                    (float)divX, (float)(getHeight() - kFooterH), 1.0f);
     }
 
@@ -242,16 +285,37 @@ public:
         template_combo_.setBounds(260, 8,  380, 28);
         advanced_btn_  .setBounds(W - 140, 8, 120, 28);
 
+        // Suggestions: list + Apply + Preview, reasons, then what Apply sets.
+        int y = kHeaderH + 2;
+        suggest_lbl_  .setBounds(20, y + 4, 100, 20);
+        suggest_combo_.setBounds(124, y, W - 124 - 220, 26);
+        apply_btn_    .setBounds(W - 210, y, 90, 26);
+        preview_btn_  .setBounds(W - 112, y, 92, 26);
+        y += 30;
+        reasons_lbl_.setBounds(20, y, W - 40, 30);
+        y += 32;
+        {
+            const int third = (W - 40) / 3;
+            auto place_choice = [&](juce::Label& l, juce::ComboBox& c, int x) {
+                l.setBounds(x, y + 3, 96, 18);
+                c.setBounds(x + 98, y, third - 108, 24);
+            };
+            place_choice(mode_lbl_,        mode_combo_,        20);
+            place_choice(arrangement_lbl_, arrangement_combo_, 20 + third);
+            place_choice(transition_lbl_,  transition_combo_,  20 + 2 * third);
+        }
+        y += 30;
+
         // Column headers (info)
-        int y = kHeaderH;
-        a_header_lbl_.setBounds(20,        y,      halfW - 30, 18);
-        a_info_lbl_  .setBounds(20,        y + 20, halfW - 30, 18);
-        b_header_lbl_.setBounds(halfW + 10, y,      halfW - 30, 18);
-        b_info_lbl_  .setBounds(halfW + 10, y + 20, halfW - 30, 18);
-        y += 42;
+        divider_top_ = y;
+        a_header_lbl_.setBounds(20,        y,      halfW - 30, 16);
+        a_info_lbl_  .setBounds(20,        y + 17, halfW - 30, 16);
+        b_header_lbl_.setBounds(halfW + 10, y,      halfW - 30, 16);
+        b_info_lbl_  .setBounds(halfW + 10, y + 17, halfW - 30, 16);
+        y += 36;
 
         // 4 stem rows × 2 columns
-        const int rowH = 36;
+        const int rowH = 28;
         for (size_t i = 0; i < kStemNames.size(); ++i) {
             int ry = y + (int)i * rowH;
             layoutStemRow(rows_a_[i], juce::Rectangle<int>(20,         ry, halfW - 30, rowH));
@@ -264,7 +328,7 @@ public:
         target_bpm_slider_.setBounds(20,         y + 20, halfW - 30, 22);
         target_key_lbl_   .setBounds(halfW + 10, y,      120, 18);
         target_key_combo_ .setBounds(halfW + 10, y + 20, 200, 22);
-        y += 48;
+        y += 44;
 
         // Advanced section (5 sliders in 3 rows: tempo_mod | master_pitch ; reverb_mix | reverb_room ; hpf_b alone)
         if (advanced_open_) {
@@ -273,12 +337,12 @@ public:
             tempo_mod_slider_   .setBounds(20,         y + 16,    halfW - 30, advRow);
             master_pitch_lbl_   .setBounds(halfW + 10, y,         halfW - 30, 16);
             master_pitch_slider_.setBounds(halfW + 10, y + 16,    halfW - 30, advRow);
-            y += 42;
+            y += 40;
             master_reverb_lbl_   .setBounds(20,         y,         halfW - 30, 16);
             master_reverb_slider_.setBounds(20,         y + 16,    halfW - 30, advRow);
             reverb_room_lbl_     .setBounds(halfW + 10, y,         halfW - 30, 16);
             reverb_room_slider_  .setBounds(halfW + 10, y + 16,    halfW - 30, advRow);
-            y += 42;
+            y += 40;
             hpf_b_lbl_   .setBounds(20, y,      halfW - 30, 16);
             hpf_b_slider_.setBounds(20, y + 16, halfW - 30, advRow);
         }
@@ -334,6 +398,124 @@ private:
         if (ctx_.params != nullptr)
             attachments_.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 *ctx_.params, param_id, slider));
+    }
+
+    void initChoice(juce::Label& lbl, const char* text, juce::ComboBox& combo, const char* param_id,
+                    const char* const* names, int count)
+    {
+        addAndMakeVisible(lbl);
+        lbl.setText(text, juce::dontSendNotification);
+        lbl.setFont(AR::font(AR::FontRole::mono_label));
+        lbl.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        addAndMakeVisible(combo);
+        combo.setComponentID(param_id);
+        for (int i = 0; i < count; ++i) combo.addItem(names[i], i + 1);
+        combo.setSelectedItemIndex(0, juce::dontSendNotification);
+        if (ctx_.params != nullptr)
+            combo_attachments_.push_back(std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+                *ctx_.params, param_id, combo));
+    }
+
+    // ── Suggestions (36-04) ─────────────────────────────────────────────────
+
+    static constexpr int kShownSuggestions = 5;
+
+    bool haveAnalyses() const { return ctx_.analysis != nullptr && ctx_.analysis_b != nullptr; }
+
+    void refreshSuggestions()
+    {
+        suggest_combo_.clear(juce::dontSendNotification);
+        suggestions_.clear();
+        if (haveAnalyses()) {
+            // Rules on two analyses: well under a millisecond, fine on the message thread.
+            suggestions_ = autoremix::dsp::suggestions::suggest(*ctx_.analysis, *ctx_.analysis_b);
+            if (suggestions_.size() > (size_t) kShownSuggestions) suggestions_.resize((size_t) kShownSuggestions);
+        }
+        for (size_t i = 0; i < suggestions_.size(); ++i) {
+            const auto& sg = suggestions_[i];
+            suggest_combo_.addItem(juce::String((int) std::lround(100.0 * sg.score)) + " %  "
+                                       + juce::String::fromUTF8("\xC2\xB7  ") + juce::String(sg.title),
+                                   (int) i + 1);
+        }
+        if (!suggestions_.empty()) suggest_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
+        suggest_combo_.setEnabled(!suggestions_.empty());
+        apply_btn_.setEnabled(!suggestions_.empty());
+        preview_btn_.setEnabled(haveAnalyses());
+        showReasons();
+    }
+
+    void showReasons()
+    {
+        if (!haveAnalyses()) {
+            reasons_lbl_.setText("Analyse both tracks first: suggestions and Preview need both analyses.",
+                                 juce::dontSendNotification);
+            return;
+        }
+        const int i = suggest_combo_.getSelectedItemIndex();
+        if (i < 0 || i >= (int) suggestions_.size()) {
+            reasons_lbl_.setText("No suggestion for this pair.", juce::dontSendNotification);
+            return;
+        }
+        juce::String text;
+        const auto& r = suggestions_[(size_t) i].reasons;
+        for (size_t k = 0; k < r.size() && k < 3; ++k) text << (k ? " " : "") << juce::String(r[k]);
+        reasons_lbl_.setText(text, juce::dontSendNotification);
+        juce::String all;
+        for (const auto& line : r) all << juce::String(line) << "\n";
+        reasons_lbl_.setTooltip(all.trim());
+    }
+
+    void applySuggestion()
+    {
+        const int i = suggest_combo_.getSelectedItemIndex();
+        if (i < 0 || i >= (int) suggestions_.size() || ctx_.params == nullptr) return;
+        const auto& sg = suggestions_[(size_t) i];
+        if (ctx_.undo != nullptr) ctx_.undo->beginNewTransaction("Apply suggestion: " + juce::String(sg.title));
+        autoremix::params::apply_suggestion(*ctx_.params, sg.settings);
+        if (ctx_.undo != nullptr) ctx_.undo->beginNewTransaction();
+        // Tempo and key follow A, so the suggestion's auto match runs.
+        ctx_.mashup_target_bpm = ctx_.detected_bpm > 0.0f ? ctx_.detected_bpm : 0.0f;
+        if (ctx_.detected_bpm > 0.0f) target_bpm_slider_.setValue(ctx_.detected_bpm, juce::dontSendNotification);
+        ctx_.mashup_target_key = "";
+        target_key_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
+        template_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
+        ctx_.selected_mashup_preset_idx = -1;
+        showStatus("Applied: " + juce::String(sg.title) + " (Ctrl+Z to undo)", AR::COMMENT);
+    }
+
+    void showStatus(const juce::String& text, juce::uint32 colour)
+    {
+        status_lbl_.setText(text, juce::dontSendNotification);
+        status_lbl_.setColour(juce::Label::textColourId, juce::Colour(colour));
+        status_lbl_.setVisible(text.isNotEmpty());
+    }
+
+    void handlePreview()
+    {
+        if (!ctx_.run_mashup || ctx_.file_path.isEmpty() || ctx_.file_path_b.isEmpty()) return;
+        auto params = buildParams();
+        params.preview = true;
+        preview_btn_.setEnabled(false);
+        generate_btn_.setEnabled(false);
+        showStatus("Rendering the preview...", AR::COMMENT);
+        ctx_.run_mashup(std::move(params),
+                        autoremix::jobs::guarded<autoremix::MashupResult>(
+                            alive_,
+                            [this](autoremix::MashupResult r) {
+                                preview_btn_.setEnabled(haveAnalyses());
+                                generate_btn_.setEnabled(true);
+                                if (!r.success) {
+                                    showStatus("Preview failed: " + juce::String(r.error_message), AR::ERR);
+                                    return;
+                                }
+                                const int at = (int) std::lround(r.preview_start_sec);
+                                showStatus("Preview from " + juce::String(at / 60) + ":"
+                                               + juce::String(at % 60).paddedLeft('0', 2)
+                                               + (r.note.empty() ? juce::String() : ". " + juce::String(r.note)),
+                                           AR::COMMENT);
+                                if (ctx_.play_preview)
+                                    ctx_.play_preview(juce::File(juce::String(r.output_path.string())));
+                            }));
     }
 
     static void layoutStemRow(StemRow& row, juce::Rectangle<int> r)
@@ -429,6 +611,13 @@ private:
         back_btn_         .setVisible(show_config);
         generate_btn_     .setVisible(show_config);
 
+        // Suggestions
+        for (juce::Component* c : std::initializer_list<juce::Component*> {
+                 &suggest_lbl_, &suggest_combo_, &reasons_lbl_, &apply_btn_, &preview_btn_,
+                 &mode_lbl_, &mode_combo_, &arrangement_lbl_, &arrangement_combo_,
+                 &transition_lbl_, &transition_combo_ })
+            c->setVisible(show_config);
+
         // Template combo + advanced toggle
         template_lbl_   .setVisible(show_config);
         template_combo_ .setVisible(show_config);
@@ -476,6 +665,17 @@ private:
         status_lbl_.setText("", juce::dontSendNotification);
         setRendering(true);
 
+        auto params = buildParams();
+
+        // The job can finish after this screen is gone (R-02): guard on our Lifetime.
+        ctx_.run_mashup(std::move(params),
+                        autoremix::jobs::guarded<autoremix::MashupResult>(
+                            alive_,
+                            [this](autoremix::MashupResult r) { handleResult(std::move(r)); }));
+    }
+
+    autoremix::MashupParams buildParams() const
+    {
         autoremix::MashupParams params;
         params.file_a = std::filesystem::path(ctx_.file_path.toStdString());
         params.file_b = std::filesystem::path(ctx_.file_path_b.toStdString());
@@ -483,17 +683,16 @@ private:
             && ctx_.selected_separator_idx >= 0
             && (size_t)ctx_.selected_separator_idx < ctx_.separators.size())
             params.separator_id = ctx_.separators[(size_t)ctx_.selected_separator_idx].id;
+        // A target BPM counts only when moved off A's tempo: otherwise the
+        // mashup follows A and the auto tempo ratio can run (36-04).
         params.target_bpm              = ctx_.mashup_target_bpm;
-        params.has_target_bpm          = ctx_.mashup_target_bpm > 0.0f;
+        params.has_target_bpm          = ctx_.mashup_target_bpm > 0.0f
+                                      && (ctx_.detected_bpm <= 0.0f
+                                          || std::abs(ctx_.mashup_target_bpm - ctx_.detected_bpm) > 0.05f);
         params.target_key              = ctx_.mashup_target_key.toStdString();
-        if (ctx_.params != nullptr)              // knobs + per-track stem gains
+        if (ctx_.params != nullptr)              // knobs, stem gains, suggestion settings
             autoremix::params::fill_mashup(*ctx_.params, params);
-
-        // The job can finish after this screen is gone (R-02): guard on our Lifetime.
-        ctx_.run_mashup(std::move(params),
-                        autoremix::jobs::guarded<autoremix::MashupResult>(
-                            alive_,
-                            [this](autoremix::MashupResult r) { handleResult(std::move(r)); }));
+        return params;
     }
 
     void handleResult(autoremix::MashupResult r)
@@ -512,7 +711,8 @@ private:
         ctx_.output_path        = ctx_.mashup_output_path;
         ctx_.render_is_mashup   = true;
         if (ctx_.set_status)
-            ctx_.set_status("Mashup ready: " + juce::String(r.length_sec, 1) + " s");
+            ctx_.set_status("Mashup ready: " + juce::String(r.length_sec, 1) + " s"
+                            + (r.note.empty() ? juce::String() : ". " + juce::String(r.note)));
         if (ctx_.navigate) ctx_.navigate(ScreenId::Render);
     }
 
@@ -552,8 +752,19 @@ private:
     juce::Label  reverb_room_lbl_;  juce::Slider reverb_room_slider_;
     juce::Label  hpf_b_lbl_;        juce::Slider hpf_b_slider_;
 
+    // Suggestions (36-04)
+    juce::Label      suggest_lbl_;
+    juce::ComboBox   suggest_combo_;
+    juce::Label      reasons_lbl_;
+    juce::TextButton apply_btn_, preview_btn_;
+    juce::Label      mode_lbl_, arrangement_lbl_, transition_lbl_;
+    juce::ComboBox   mode_combo_, arrangement_combo_, transition_combo_;
+    std::vector<autoremix::dsp::suggestions::Suggestion> suggestions_;
+    int divider_top_ = kHeaderH;   // the column divider starts under the suggestions
+
     // After every control they bind: destroyed first.
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments_;
+    std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> combo_attachments_;
 
     autoremix::jobs::Lifetime alive_ = autoremix::jobs::make_lifetime();
 

@@ -78,12 +78,37 @@ struct BoolSpec {
 };
 
 struct ChoiceSpec {
-    const char* id;
-    const char* name;
-    int         def;
+    const char*        id;
+    const char*        name;
+    int                def;
+    const char* const* names;   // display names, `count` of them
+    int                count;
 };
 
-inline constexpr std::array<FloatSpec, 24> kFloats {{
+// ── Mashup suggestion choices (plan 36-04): engine values and display names ──
+inline constexpr std::array<const char*, 2> kMashModeValues  { "overlay", "transition" };
+inline constexpr std::array<const char*, 2> kMashModeNames   { "Overlay", "Transition" };
+inline constexpr std::array<const char*, 5> kArrangementValues {
+    "none", "drum_swap", "vocal_over_instrumental", "half_time", "breakdown_to_drop" };
+inline constexpr std::array<const char*, 5> kArrangementNames {
+    "None", "Drum swap", "Vocal over instrumental", "Half-time", "Breakdown to drop" };
+inline constexpr std::array<const char*, 5> kTransitionValues {
+    "crossfade", "bass_swap", "echo_out", "vocal_echo_out", "filter_sweep" };
+inline constexpr std::array<const char*, 5> kTransitionNames {
+    "Crossfade", "Bass swap", "Echo out", "Vocal echo out", "Filter sweep" };
+inline constexpr std::array<const char*, 4> kCurveValues { "equal_power", "linear", "s_curve", "cut" };
+inline constexpr std::array<const char*, 4> kCurveNames  { "Equal power", "Linear", "S-curve", "Cut" };
+
+/** Index of `value` in `values` (0 when not listed). */
+template <std::size_t N>
+inline constexpr int index_of(const std::array<const char*, N>& values, std::string_view value)
+{
+    for (std::size_t i = 0; i < N; ++i)
+        if (value == values[i]) return (int) i;
+    return 0;
+}
+
+inline constexpr std::array<FloatSpec, 25> kFloats {{
     // Remix
     { id::tempo_ratio,   "Tempo",           0.5f,   2.0f,  0.0f,  1.0f,  "x"  },
     { id::pitch_semi,    "Pitch",         -12.0f,  12.0f,  0.01f, 0.0f,  "st" },
@@ -111,19 +136,32 @@ inline constexpr std::array<FloatSpec, 24> kFloats {{
     { id::mash_gain_b[1], "B drums",  0.0f, 2.0f, 0.01f, 1.0f, "" },
     { id::mash_gain_b[2], "B bass",   0.0f, 2.0f, 0.01f, 1.0f, "" },
     { id::mash_gain_b[3], "B other",  0.0f, 2.0f, 0.01f, 0.0f, "" },
-    // (24th row reserved below for the chop interval used by legacy presets)
+    // Mashup transition length (36-04); 0 = from the sections
+    { id::mash_transition_bars, "Mashup transition bars", 0.0f, 32.0f, 1.0f, 0.0f, "bars" },
+    // (last row reserved for the chop interval used by legacy presets)
     { "chop_interval_ms_preset", "Preset chop interval", 0.0f, 10000.0f, 0.0f, 0.0f, "ms" },
 }};
 
-inline constexpr std::array<BoolSpec, 8> kBools {{
+inline constexpr std::array<BoolSpec, 14> kBools {{
     { id::mute[0], "Mute vocals", false }, { id::mute[1], "Mute drums", false },
     { id::mute[2], "Mute bass",   false }, { id::mute[3], "Mute other", false },
     { id::solo[0], "Solo vocals", false }, { id::solo[1], "Solo drums", false },
     { id::solo[2], "Solo bass",   false }, { id::solo[3], "Solo other", false },
+    // Mashup (36-04): off = today's behaviour
+    { id::mash_auto_tempo,  "Mashup auto tempo ratio", false },
+    { id::mash_auto_key,    "Mashup auto key shift",   false },
+    { id::mash_auto_gain,   "Mashup auto gain match",  false },
+    { id::mash_phrase_lock, "Mashup phrase lock",      false },
+    { id::mash_riser,       "Mashup riser",            false },
+    { id::mash_swap_ab,     "Mashup swap tracks",      false },
 }};
 
-inline constexpr std::array<ChoiceSpec, 1> kChoices {{
-    { id::chop_mode, "Chop mode", 0 },
+inline constexpr std::array<ChoiceSpec, 5> kChoices {{
+    { id::chop_mode,        "Chop mode",          0, kChopModeNames.data(),    kNumChopModes },
+    { id::mash_mode,        "Mashup mode",        0, kMashModeNames.data(),    (int) kMashModeNames.size() },
+    { id::mash_arrangement, "Mashup arrangement", 0, kArrangementNames.data(), (int) kArrangementNames.size() },
+    { id::mash_transition,  "Mashup transition",  0, kTransitionNames.data(),  (int) kTransitionNames.size() },
+    { id::mash_curve,       "Mashup curve",       0, kCurveNames.data(),       (int) kCurveNames.size() },
 }};
 
 /** Rows that are host parameters. The last float row only bounds legacy

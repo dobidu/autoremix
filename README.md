@@ -177,7 +177,29 @@ switch between them; click either waveform to seek. **Save** writes the WAV wher
 ### 6. Mashup two tracks
 
 From *Stems ready*, click **Mashup >** and pick track B. AutoRemix analyses and separates it, then
-opens a two-column, eight-stem mixer. Choose a [template](#mashup-templates) or **Free mix**,
+opens a two-column, eight-stem mixer.
+
+**Suggestions.** With both tracks analysed, the top row lists up to five ideas for the pair, best first,
+each with a score and its reasons underneath (hover for all of them):
+
+| Suggestion | What it sets | Shown when |
+|---|---|---|
+| Harmonic blend | Both tracks together, B matched to A in key, tempo and loudness; the vocal track gives vocals and other, the other drums and bass | Always |
+| Key-shifted blend | The same, naming B's key shift | B needs a shift |
+| Vocal over instrumental | One track's vocal over the other's music, with room carved for the voice; swaps the tracks when B has the vocal | One track clearly sings more |
+| Drum swap | B's drums in A's drops | A has drops |
+| Energy transition | A hands over to B: bass swap, echo-out or crossfade, a riser when B is louder | Always |
+| Half-time | B at half or double A's tempo | Within a 25 % stretch |
+| Breakdown to drop | A's build-up leads into B's drop | A has a build or breakdown before a drop |
+
+**Apply** writes the suggestion into the plugin's parameters (Mode, Arrangement and Transition, the
+eight stem levels and the auto-match switches); **Ctrl+Z** undoes it in one step, and the host saves it
+with the project. Apply also sets the target BPM and key back to A's, so the auto tempo and key match
+can run; the target BPM counts only when you move it off A's tempo. **Preview** renders just the
+transition with 8 bars on each side (or 16 bars around A's first drop for an overlay) and plays it
+without leaving the screen; it takes about a third of the full render's time.
+
+You can also set the mix by hand: choose a [template](#mashup-templates) or **Free mix**,
 set the target BPM and key, and open **Advanced ▾** for five feel knobs:
 
 | Knob | Range | Effect |
@@ -187,7 +209,7 @@ set the target BPM and key, and open **Advanced ▾** for five feel knobs:
 | Reverb mix / room | 0–1 | Master reverb |
 | HPF track B | 0–2000 Hz | Keeps two bass lines from fighting |
 
-![Mashup mixer with Vocal Acapella template and Advanced open](docs/screenshots/08_mashup.png)
+![Mashup mixer with the top suggestion applied](docs/screenshots/08_mashup.png)
 
 **Generate >** renders the mashup. The result screen plays Track A, Track B and the Mashup.
 
@@ -278,9 +300,10 @@ It also suggests a key shift for B within ±3 semitones on the wheel of fifths, 
 track gives the vocal, and a gain for B that matches the two tracks' main sections. The mashup
 engine applies the tempo ratio, key shift and gain only when `auto_tempo_ratio`, `auto_key_shift`
 or `auto_gain_match` is on; all three are off by default and a target BPM or key set by the user
-wins. The weights are set by hand. The score is not shown in the plugin yet.
+wins. The weights are set by hand. The mashup screen shows the score through the suggestions above,
+and their Apply switches the auto match on.
 
-**Transition mode (engine only, no UI yet).** Besides the overlay above, the mashup engine can render a
+**Transition mode.** Besides the overlay above, the mashup engine can render a
 DJ-style transition (`mode = "transition"`): A plays, and B takes over on phrase-aligned bars, with B's
 first downbeat on the window's first downbeat. The window covers A's outro and B's intro (16 bars when
 either is missing), snapped down to 32, 16 or 8 bars. Transition types: crossfade (linear,
@@ -289,7 +312,7 @@ A, and a filter sweep (A high-passed out, B low-passed in); a synthesised riser 
 into B. B stays at A's tempo after the window. Both tracks need an analysis; `NativeTransitions.h`
 holds the primitives.
 
-**Arrangements (engine only, no UI yet).** `arrangement` picks a template, and each one needs both
+**Arrangements.** `arrangement` picks a template, and each one needs both
 analyses. Every template except breakdown-to-drop keeps A's timeline, and B is phrase-locked onto it.
 The lock anchors on the first of: a user cue with the same name on both tracks, then B's first main
 bar on A's, then bar 0 on bar 0. The overlay can use the same lock with `phrase_lock`. The templates:
@@ -585,6 +608,7 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
 - **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, and placed automatically at each section, but the UI does not show them yet.
 - **Sections.** Labels come from rules over loudness, percussion and low end, not from a trained model; songs that change little get few sections, and a label can be wrong. Structured styles place slots by label when the track has been analysed; a wrong label puts the slot in the wrong place. A quieter first chorus is labelled a drop when a later section of its group is one.
+- **Suggestions** are rules over the analysis, not a trained model, and the weights are set by hand; a wrong section label or key estimate gives a wrong suggestion. They pick from seven types and do not pair sections of B with sections of A yet.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 

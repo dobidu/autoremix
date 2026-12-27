@@ -463,6 +463,18 @@ run_mashup(juce::AudioFormatManager& fmt,
            const CancelToken& cancel,
            autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache())
 {
+    // B's vocal over A's music (36-04, SG-03): the tracks swap before the
+    // engine, so the output follows B.
+    if (params.swap_ab) {
+        auto swapped = params;
+        swapped.swap_ab = false;
+        std::swap(swapped.file_a, swapped.file_b);
+        auto r = run_mashup(fmt, stems_b_paths, stems_a_paths, swapped, cancel, cache);
+        if (r.success)
+            r.note = "B's vocal over A's music (tracks swapped)" + (r.note.empty() ? std::string() : "; " + r.note);
+        return r;
+    }
+
     autoremix::MashupResult result;
     double sr_a = 0.0, sr_b = 0.0;
     auto stems_a = io::load_native_stems(fmt, stems_a_paths, sr_a);
@@ -511,6 +523,7 @@ run_mashup(juce::AudioFormatManager& fmt,
     // Arrangements (36-03) and phrase lock; user cues from the sources' sidecars.
     mp.arrangement     = params.arrangement;
     mp.phrase_lock     = params.phrase_lock;
+    mp.preview         = params.preview;   // EX-06: the window ±8 bars only
     if (!params.file_a.empty()) mp.cues_a = load_user_cues(juce::File(juce::String(params.file_a.string())));
     if (!params.file_b.empty()) mp.cues_b = load_user_cues(juce::File(juce::String(params.file_b.string())));
     const bool arranged = !mp.arrangement.empty() && mp.arrangement != "none";
@@ -531,7 +544,7 @@ run_mashup(juce::AudioFormatManager& fmt,
         const auto out_name = juce::File(juce::String(params.file_a.string())).getFileNameWithoutExtension()
                             + "_x_"
                             + juce::File(juce::String(params.file_b.string())).getFileNameWithoutExtension()
-                            + "_mashup.wav";
+                            + (params.preview ? "_preview.wav" : "_mashup.wav");
         const auto out_path = out_dir.getChildFile(out_name);
         if (!io::write_wav(out_path, mr.buffer, sr_a)) {
             result.error_message = "Mashup WAV write failed";
@@ -542,6 +555,8 @@ run_mashup(juce::AudioFormatManager& fmt,
         result.target_bpm  = static_cast<float>(mr.target_bpm);
         result.target_key  = mr.target_key;
         result.length_sec  = static_cast<float>(mr.buffer.getNumSamples() / sr_a);
+        result.note        = mr.note;
+        result.preview_start_sec = static_cast<float>(mr.preview_start_sec);
     } catch (const std::exception& e) {
         result.error_message = std::string("mashup exception: ") + e.what();
     }

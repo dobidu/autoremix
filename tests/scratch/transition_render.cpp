@@ -1,5 +1,5 @@
 // A→B transition renders on real music (plan 36-02). Not a test.
-//   transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto] [--arr]
+//   transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto] [--arr] [--suggest]
 //       Analyses both files (stage 1; stage 2 with Demucs stems, cached in
 //       <out_dir>/<name>_stems/; without a model the algorithmic split is used),
 //       then writes one WAV per transition type, plus crossfade with a riser:
@@ -9,11 +9,15 @@
 //       lock, drum swap, vocal over instrumental (both directions), half-time
 //       and breakdown-to-drop; an empty render with a note (tempos too far
 //       apart, no breakdown) is reported, not counted as a problem.
+//       --suggest (plan 36-04) prints every suggestion for the pair with its
+//       reasons and renders the top three with their settings
+//       (<A>_x_<B>_s<N>_<type>.wav) plus a preview of the first (_preview.wav).
 
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
 #include "dsp/NativeMashupEngine.h"
 #include "dsp/NativeResample.h"
+#include "dsp/NativeSuggestions.h"
 #include "dsp/NativeTrackAnalysis.h"
 
 #include <array>
@@ -98,7 +102,7 @@ double peak(const juce::AudioBuffer<float>& b)
 int main(int argc, char** argv)
 {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto]\n");
+        std::fprintf(stderr, "usage: transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto] [--arr] [--suggest]\n");
         return 2;
     }
     juce::AudioFormatManager fmt;
@@ -107,10 +111,11 @@ int main(int argc, char** argv)
     const auto out_dir = cwd.getChildFile(juce::String::fromUTF8(argv[1]));
     out_dir.createDirectory();
     juce::String model;
-    bool automatic = false, arrangements = false;
+    bool automatic = false, arrangements = false, suggestions = false;
     for (int i = 4; i < argc; ++i) {
         if (std::string(argv[i]) == "--auto") automatic = true;
         else if (std::string(argv[i]) == "--arr") arrangements = true;
+        else if (std::string(argv[i]) == "--suggest") suggestions = true;
         else model = cwd.getChildFile(juce::String::fromUTF8(argv[i])).getFullPathName();
     }
 
@@ -130,6 +135,58 @@ int main(int argc, char** argv)
     std::printf("  A sections: %s\n  B sections: %s\n", labels(a.analysis).c_str(), labels(b.analysis).c_str());
 
     int bad = 0;
+    if (suggestions) {
+        namespace sg = autoremix::dsp::suggestions;
+        const auto list = sg::suggest(a.analysis, b.analysis);
+        for (size_t i = 0; i < list.size(); ++i) {
+            const auto& s = list[i];
+            std::printf("  %zu. %-24s score %.2f (fit %.2f)\n", i + 1, s.title.c_str(), s.score, s.fit);
+            for (const auto& r : s.reasons) std::printf("       - %s\n", r.c_str());
+        }
+        static const char* stems[] = { "vocals", "drums", "bass", "other" };
+        for (size_t i = 0; i < list.size() && i < 3; ++i) {
+            const auto& st = list[i].settings;
+            const Track& x = st.swap_ab ? b : a;
+            const Track& y = st.swap_ab ? a : b;
+            eng::MashupParams p;
+            p.mode = st.mode;
+            p.arrangement = st.arrangement;
+            p.transition_type = st.transition_type;
+            p.crossfade_curve = st.crossfade_curve;
+            p.transition_bars = st.transition_bars;
+            p.auto_tempo_ratio = st.auto_tempo;
+            p.auto_key_shift = st.auto_key;
+            p.auto_gain_match = st.auto_gain;
+            p.phrase_lock = st.phrase_lock;
+            p.add_riser = st.riser;
+            for (size_t k = 0; k < 4; ++k) {
+                p.stem_gains_a[stems[k]] = st.gains_a[k];
+                p.stem_gains_b[stems[k]] = st.gains_b[k];
+            }
+            p.analysis_a = &x.analysis;
+            p.analysis_b = &y.analysis;
+            for (bool preview : { false, true }) {
+                if (preview && i > 0) break;
+                p.preview = preview;
+                const auto r = eng::mashup(x.stems, y.stems, kSr, p);
+                const juce::String tag = "s" + juce::String((int) i + 1) + "_" + juce::String(list[i].type)
+                                       + (preview ? "_preview" : "");
+                if (r.buffer.getNumSamples() == 0) {
+                    std::printf("  %-34s empty: %s\n", tag.toRawUTF8(), r.note.empty() ? "(no note)" : r.note.c_str());
+                    ++bad;
+                    continue;
+                }
+                const double pk = peak(r.buffer);
+                bad += std::isfinite(pk) ? 0 : 1;
+                write(out_dir.getChildFile(a.name + "_x_" + b.name + "_" + tag + ".wav"), r.buffer);
+                std::printf("  %-34s length %.1f s%s, peak %.2f %s\n", tag.toRawUTF8(), r.length_sec,
+                            preview ? (" from " + std::to_string((int) r.preview_start_sec) + " s").c_str() : "",
+                            pk, r.note.c_str());
+            }
+        }
+        std::printf("%d problems\n", bad);
+        return bad == 0 ? 0 : 1;
+    }
     if (arrangements) {
         struct Arr { const char* name; bool swap; };
         for (const auto& v : { Arr{ "none", false }, Arr{ "drum_swap", false }, Arr{ "vocal_over_instrumental", false },

@@ -53,8 +53,9 @@ Scratch tools (not run by ctest):
 # in out_dir; Demucs stems cached in out_dir/<name>_stems/ (algorithmic split without a
 # model); --auto switches on the auto tempo ratio, key shift and gain. --arr writes the
 # arrangements instead (phrase lock, drum swap, vocal over instrumental both ways,
-# half-time, breakdown-to-drop); a template that does not fit reports why.
-./build-release/tests/scratch/transition_render out_dir a.flac b.flac [htdemucs.onnx] [--auto] [--arr]
+# half-time, breakdown-to-drop); a template that does not fit reports why. --suggest prints
+# every suggestion with its reasons and renders the top three plus a preview of the first.
+./build-release/tests/scratch/transition_render out_dir a.flac b.flac [htdemucs.onnx] [--auto] [--arr] [--suggest]
 ```
 
 ## 2. Release bundle check

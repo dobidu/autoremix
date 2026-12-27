@@ -8,7 +8,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <algorithm>
 #include <cmath>
+#include <string>
 #include <memory>
 #include <vector>
 
@@ -34,7 +36,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout make_layout()
     }
     for (const auto& c : kChoices) {
         juce::StringArray names;
-        for (const auto* n : kChopModeNames) names.add(n);
+        for (int i = 0; i < c.count; ++i) names.add(c.names[i]);
         ps.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID { c.id, 1 }, c.name, names, c.def));
     }
@@ -128,7 +130,22 @@ inline void apply_mashup_template(juce::AudioProcessorValueTreeState& s, const a
 inline void apply_suggestion(juce::AudioProcessorValueTreeState& s,
                              const autoremix::dsp::suggestions::Settings& st)
 {
-    (void) s; (void) st;
+    set_plain(s, id::mash_mode,            (float) index_of(kMashModeValues, st.mode));
+    set_plain(s, id::mash_arrangement,     (float) index_of(kArrangementValues, st.arrangement));
+    set_plain(s, id::mash_transition,      (float) index_of(kTransitionValues, st.transition_type));
+    set_plain(s, id::mash_curve,           (float) index_of(kCurveValues, st.crossfade_curve));
+    set_plain(s, id::mash_transition_bars, (float) st.transition_bars);
+    set_plain(s, id::mash_auto_tempo,      st.auto_tempo  ? 1.0f : 0.0f);
+    set_plain(s, id::mash_auto_key,        st.auto_key    ? 1.0f : 0.0f);
+    set_plain(s, id::mash_auto_gain,       st.auto_gain   ? 1.0f : 0.0f);
+    set_plain(s, id::mash_phrase_lock,     st.phrase_lock ? 1.0f : 0.0f);
+    set_plain(s, id::mash_riser,           st.riser       ? 1.0f : 0.0f);
+    set_plain(s, id::mash_swap_ab,         st.swap_ab     ? 1.0f : 0.0f);
+    set_plain(s, id::mash_pitch, 0.0f);
+    for (size_t i = 0; i < 4; ++i) {
+        set_plain(s, id::mash_gain_a[i], st.gains_a[i]);
+        set_plain(s, id::mash_gain_b[i], st.gains_b[i]);
+    }
 }
 
 /** Copies the mashup knobs and gains into `m`. */
@@ -143,6 +160,22 @@ inline void fill_mashup(const juce::AudioProcessorValueTreeState& s, autoremix::
         m.stem_gains_a[kStemNames[i]] = get_plain(s, id::mash_gain_a[i]);
         m.stem_gains_b[kStemNames[i]] = get_plain(s, id::mash_gain_b[i]);
     }
+    // Suggestion settings (36-04).
+    auto pick = [&](const auto& values, const char* pid) {
+        const int i = (int) std::lround(get_plain(s, pid));
+        return std::string(values[(size_t) std::clamp(i, 0, (int) values.size() - 1)]);
+    };
+    m.mode             = pick(kMashModeValues, id::mash_mode);
+    m.arrangement      = pick(kArrangementValues, id::mash_arrangement);
+    m.transition_type  = pick(kTransitionValues, id::mash_transition);
+    m.crossfade_curve  = pick(kCurveValues, id::mash_curve);
+    m.transition_bars  = (int) std::lround(get_plain(s, id::mash_transition_bars));
+    m.auto_tempo_ratio = get_plain(s, id::mash_auto_tempo)  > 0.5f;
+    m.auto_key_shift   = get_plain(s, id::mash_auto_key)    > 0.5f;
+    m.auto_gain_match  = get_plain(s, id::mash_auto_gain)   > 0.5f;
+    m.phrase_lock      = get_plain(s, id::mash_phrase_lock) > 0.5f;
+    m.add_riser        = get_plain(s, id::mash_riser)       > 0.5f;
+    m.swap_ab          = get_plain(s, id::mash_swap_ab)     > 0.5f;
 }
 
 } // namespace autoremix::params

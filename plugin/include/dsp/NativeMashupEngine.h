@@ -142,6 +142,84 @@ align(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis)
     return s.process(src);
 }
 
+/** Preview span on the output timeline (EX-06, plan 36-04), in samples. */
+struct Crop {
+    bool      on = false;
+    long long from = 0, to = 0;
+    long long margin = 0;   // extra source rendered each side, so the stretcher settles
+};
+
+/** align() of `src` placed at output sample `at`, rendering only the part that
+ *  lands in the crop (± margin); the rest stays silent. Same length as align(). */
+inline juce::AudioBuffer<float>
+align_in(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis, const Crop& crop, long long at)
+{
+    if (!crop.on || src.getNumSamples() == 0) return align(src, sr, ratio, semis);
+    const bool copy = std::abs(ratio - 1.0) <= 1e-3 && semis == 0;
+    const double r = copy ? 1.0 : ratio;
+    const int n = src.getNumSamples();
+    const int len = copy ? n : (int) std::llround(n * r);
+    const long long s0 = std::clamp<long long>((long long) std::floor((double) (crop.from - crop.margin - at) / r), 0, n);
+    const long long s1 = std::clamp<long long>((long long) std::ceil((double) (crop.to + crop.margin - at) / r), 0, n);
+    juce::AudioBuffer<float> out(src.getNumChannels(), std::max(1, len));
+    out.clear();
+    if (s1 <= s0) return out;
+    juce::AudioBuffer<float> seg(src.getNumChannels(), (int) (s1 - s0));
+    for (int c = 0; c < src.getNumChannels(); ++c) seg.copyFrom(c, 0, src, c, (int) s0, (int) (s1 - s0));
+    const auto al = align(seg, sr, ratio, semis);
+    const int dst = (int) std::llround((double) s0 * r);
+    for (int c = 0; c < out.getNumChannels(); ++c) {
+        const int m = std::min(al.getNumSamples(), out.getNumSamples() - dst);
+        if (m > 0) out.copyFrom(c, dst, al, std::min(c, al.getNumChannels() - 1), 0, m);
+    }
+    return out;
+}
+
+/** Keeps [crop.from, crop.to) of `mixed` (clamped); no-op when the crop is off. */
+inline void crop_output(juce::AudioBuffer<float>& mixed, const Crop& crop)
+{
+    if (!crop.on) return;
+    const int from = (int) std::clamp<long long>(crop.from, 0, mixed.getNumSamples());
+    const int to   = (int) std::clamp<long long>(crop.to, from, mixed.getNumSamples());
+    juce::AudioBuffer<float> out(mixed.getNumChannels(), std::max(1, to - from));
+    out.clear();
+    for (int c = 0; c < mixed.getNumChannels(); ++c)
+        if (to > from) out.copyFrom(c, 0, mixed, c, from, to - from);
+    mixed = std::move(out);
+}
+
+/** Overlay-style preview: 2 × preview_bars of A's output bars from preview_bars
+ *  before A's first main bar. */
+inline Crop overlay_crop(const MashupParams& p, const analysis::TrackAnalysis& ta, double stretch_a, double sr)
+{
+    Crop c;
+    if (!p.preview) return c;
+    const auto& A = ta.structure.bar_times;
+    const double bar = A.size() > 1 ? (A.back() - A.front()) / (double) (A.size() - 1)
+                                    : (ta.tempo_bpm > 0.0 ? 240.0 / ta.tempo_bpm : 2.0);
+    const auto mb = compat::main_bars(ta);
+    const int first = mb.empty() ? 0 : mb.front();
+    const int start_bar = std::max(0, first - p.preview_bars);
+    const double t0 = start_bar < (int) A.size() ? A[(size_t) start_bar] : 0.0;
+    c.on = true;
+    c.from = std::llround(t0 * stretch_a * sr);
+    c.to = c.from + std::llround(2.0 * p.preview_bars * bar * stretch_a * sr);
+    c.margin = std::llround(bar * stretch_a * sr);
+    return c;
+}
+
+/** Transition-style preview: the window [ws, we) ± preview_bars output bars. */
+inline Crop window_crop(const MashupParams& p, int ws, int we, double bar_out)
+{
+    Crop c;
+    if (!p.preview) return c;
+    c.on = true;
+    c.from = std::max<long long>(0, ws - std::llround(p.preview_bars * bar_out));
+    c.to = we + std::llround(p.preview_bars * bar_out);
+    c.margin = std::llround(bar_out);
+    return c;
+}
+
 /** Tempo, key and gain targets from two analyses, by the overlay's rules (36-01);
  *  a forced ratio for B (half-time, 36-03) replaces the auto ratio. */
 struct Targets {
@@ -195,14 +273,14 @@ inline void finish(juce::AudioBuffer<float>& mixed, double sr, const MashupParam
 
 /** One stem of B as the renders prepare it: optional HPF, stretch + shift, gains. */
 inline juce::AudioBuffer<float> prepare_b(const juce::AudioBuffer<float>& src, double sr, const MashupParams& p,
-                                          const Targets& t, float gain)
+                                          const Targets& t, float gain, const Crop& crop = {}, long long at = 0)
 {
     juce::AudioBuffer<float> bb;
     bb.makeCopyOf(src);
     if (p.highpass_b_hz > 0.0f)
         bb = engines::detail::apply_iir_filter(
             bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
-    bb = align(bb, sr, t.stretch_b, t.delta_b);
+    bb = align_in(bb, sr, t.stretch_b, t.delta_b, crop, at);
     bb.applyGain(gain * t.gain_lin_b);
     return bb;
 }
@@ -299,9 +377,12 @@ mashup(const separators::NativeStems& a,
                            ? compat::main_section_gain_db(*p.analysis_a, *p.analysis_b) : 0.0;
     const float  gain_lin_b = (float) std::pow(10.0, gain_db_b / 20.0);
 
-    // One RubberBand pass for tempo + pitch together.
-    auto align = [sr](const juce::AudioBuffer<float>& src, double ratio, int semis) {
-        return mashup_detail::align(src, sr, ratio, semis);
+    // One RubberBand pass for tempo + pitch together; a preview renders only
+    // its span (both tracks start at 0 here).
+    const auto crop = p.analysis_a ? mashup_detail::overlay_crop(p, *p.analysis_a, stretch_a, sr)
+                                   : mashup_detail::Crop {};
+    auto align = [sr, &crop](const juce::AudioBuffer<float>& src, double ratio, int semis) {
+        return mashup_detail::align_in(src, sr, ratio, semis, crop, 0);
     };
 
     // 4. Process each stem
@@ -367,6 +448,9 @@ mashup(const separators::NativeStems& a,
                 qDst[i] += pSrc[i];
         }
     }
+
+    mashup_detail::crop_output(mixed, crop);
+    result.preview_start_sec = crop.on ? (double) crop.from / sr : 0.0;
 
     // 6. Master pitch offset
     if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {

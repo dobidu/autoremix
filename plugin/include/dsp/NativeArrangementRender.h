@@ -38,6 +38,7 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
     const auto t = mashup_detail::targets(p, ta, tb, forced);
     const auto lock = arr::phrase_lock(ta, tb, t.stretch_a, t.stretch_b, p.cues_a, p.cues_b);
     const long long off = std::llround(lock.offset_sec * sr);
+    const auto crop = mashup_detail::overlay_crop(p, ta, t.stretch_a, sr);   // EX-06 preview
 
     auto use_a = [&](const std::string& stem) {
         return kind != "vocal_over_instrumental" || stem == "vocals";
@@ -57,7 +58,7 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
         const auto& src_a = mashup_detail::get_stem(a, name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
         if (use_a(name) && gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            auto x = mashup_detail::align(src_a, sr, t.stretch_a, t.delta_a);
+            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a, crop, 0);
             x.applyGain(gain_a);
             channels = std::max(channels, x.getNumChannels());
             total = std::max(total, x.getNumSamples());
@@ -66,7 +67,7 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
         const auto& src_b = mashup_detail::get_stem(b, name);
         const float gain_b = mashup_detail::lookup_gain(p.stem_gains_b, name);
         if (use_b(name) && gain_b > 0.0f && src_b.getNumSamples() > 0) {
-            auto x = mashup_detail::prepare_b(src_b, sr, p, t, gain_b);
+            auto x = mashup_detail::prepare_b(src_b, sr, p, t, gain_b, crop, off);
             channels = std::max(channels, x.getNumChannels());
             sb.push_back({ name, std::move(x) });
         }
@@ -130,6 +131,8 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
         }
     }
 
+    mashup_detail::crop_output(mixed, crop);
+    result.preview_start_sec = crop.on ? (double) crop.from / sr : 0.0;
     mashup_detail::finish(mixed, sr, p);
 
     const int final_len = mixed.getNumSamples();

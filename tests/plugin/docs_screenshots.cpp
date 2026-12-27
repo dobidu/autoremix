@@ -347,9 +347,12 @@ TEST_CASE("README screenshots from the real editor", "[.screenshots]")
 
     // 3. Separation in progress, then 4. stems ready (vocals playing).
     click(*ed, "Prepare Stems >");
-    REQUIRE(on_screen<ScreenSeparating>(*ed));
-    pump(demucs ? 6000 : 300);
-    snap(*ed, "03_separating");
+    // Click is async; with stems already in the cache the separation ends at once.
+    REQUIRE(wait_for([&] { return on_screen<ScreenSeparating>(*ed) || on_screen<ScreenStemsReady>(*ed); }, 10000));
+    if (on_screen<ScreenSeparating>(*ed)) {
+        pump(demucs ? 6000 : 300);
+        snap(*ed, "03_separating");
+    }
     REQUIRE(wait_for([&] { return on_screen<ScreenStemsReady>(*ed); }, 15 * 60 * 1000));
     pump(800);
     {
@@ -390,21 +393,21 @@ TEST_CASE("README screenshots from the real editor", "[.screenshots]")
     // 8. Mashup: the editor's track-B flow minus the file chooser.
     ctx.file_path_b = file_b.getFullPathName();
     {
-        const auto fa = autoremix::jobs::analyze_file(proc->getFormatManager(), ctx.file_path_b);
+        autoremix::jobs::CancelToken token;
+        const auto o = autoremix::jobs::analyze_track_cached(proc->getFormatManager(), ctx.file_path_b, token);
+        REQUIRE(o.analysis != nullptr);
+        const auto fa = autoremix::dsp::analysis::to_file_analysis(*o.analysis);
         if (fa.bpm > 0.0f) ctx.detected_bpm_b = fa.bpm;
         ctx.detected_key_b = juce::String(fa.key);
+        ctx.analysis_b = o.analysis;
+        ctx.stamp_b = o.stamp;
     }
     ctx.mashup_mode_separating = true;
     ctx.navigate(ScreenId::Separating);
     REQUIRE(wait_for([&] { return on_screen<ScreenMashup>(*ed); }, 15 * 60 * 1000));
     pump(800);
-    {
-        auto* tpl = combo_with_item(*ed, "Vocal Acapella");
-        REQUIRE(tpl != nullptr);
-        select_item(*tpl, "Vocal Acapella");
-        pump(300);
-    }
-    click(*ed, juce::String::fromUTF8("Advanced \xE2\x96\xBE"));
+    click(*ed, "Apply");                          // the top suggestion (36-04)
+    pump(300);
     snap(*ed, "08_mashup");
 
     // 9. Mashup done, mashup playing.

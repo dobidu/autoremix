@@ -64,6 +64,7 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
 
     const auto type = p.transition_type;
     const auto curve = tr::curve_from(p.crossfade_curve);
+    const auto crop = mashup_detail::window_crop(p, ws, we, bar_out);   // EX-06 preview
 
     // Aligned stems: A up to the window end, B placed at its offset.
     struct StemPair { std::string name; juce::AudioBuffer<float> a, b; bool has_a = false, has_b = false; };
@@ -75,7 +76,7 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
         const auto& src_a = mashup_detail::get_stem(a, sp.name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, sp.name);
         if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            sp.a = mashup_detail::align(src_a, sr, stretch_a, delta_a);
+            sp.a = mashup_detail::align_in(src_a, sr, stretch_a, delta_a, crop, 0);
             sp.a.applyGain(gain_a);
             sp.has_a = true;
             channels = std::max(channels, sp.a.getNumChannels());
@@ -89,7 +90,7 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
             if (p.highpass_b_hz > 0.0f)
                 bb = engines::detail::apply_iir_filter(
                     bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
-            sp.b = mashup_detail::align(bb, sr, stretch_b, delta_b);
+            sp.b = mashup_detail::align_in(bb, sr, stretch_b, delta_b, crop, b_place);
             sp.b.applyGain(gain_b * gain_lin_b);
             sp.has_b = true;
             channels = std::max(channels, sp.b.getNumChannels());
@@ -165,14 +166,9 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
         }
     }
 
-    if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {
-        TimePitchStretcher ps((int) sr, mixed.getNumChannels());
-        ps.setPitchSemitones((double) p.master_pitch_offset_semi);
-        mixed = ps.process(mixed);
-    }
-    if (p.master_reverb_mix > 0.0f)
-        mixed = engines::detail::apply_reverb(mixed, sr, p.master_reverb_mix, p.master_reverb_room, 0.5f, 1.0f);
-    analysis::normalize_lufs(mixed, sr, -14.0);
+    mashup_detail::crop_output(mixed, crop);
+    result.preview_start_sec = crop.on ? (double) crop.from / sr : 0.0;
+    mashup_detail::finish(mixed, sr, p);
 
     const int final_len = mixed.getNumSamples();
     result.buffer               = std::move(mixed);
@@ -223,6 +219,7 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
     const double b_drop = h.b_drop_bar < (int) B.size() ? B[(size_t) h.b_drop_bar] : 0.0;
     const long long skip = std::llround(b_drop * t.stretch_b * sr);   // B's samples before its drop
     const long long b_place = (long long) we - skip;                   // where B's sample 0 would sit
+    const auto crop = mashup_detail::window_crop(p, ws, we, bar_out);   // EX-06 preview
 
     std::vector<std::pair<std::string, juce::AudioBuffer<float>>> sa, sb;
     int channels = 1, b_len = 0;
@@ -231,7 +228,7 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
         const auto& src_a = mashup_detail::get_stem(a, name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
         if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            auto x = mashup_detail::align(src_a, sr, t.stretch_a, t.delta_a);
+            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a, crop, 0);
             x.applyGain(gain_a);
             channels = std::max(channels, x.getNumChannels());
             sa.push_back({ name, std::move(x) });
@@ -239,7 +236,7 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
         const auto& src_b = mashup_detail::get_stem(b, name);
         const float gain_b = mashup_detail::lookup_gain(p.stem_gains_b, name);
         if (gain_b > 0.0f && src_b.getNumSamples() > 0) {
-            auto x = mashup_detail::prepare_b(src_b, sr, p, t, gain_b);
+            auto x = mashup_detail::prepare_b(src_b, sr, p, t, gain_b, crop, b_place);
             channels = std::max(channels, x.getNumChannels());
             b_len = std::max(b_len, x.getNumSamples());
             sb.push_back({ name, std::move(x) });
@@ -282,6 +279,8 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
                 mixed.addSample(c, rs + i, g * r.getSample(c, i));
     }
 
+    mashup_detail::crop_output(mixed, crop);
+    result.preview_start_sec = crop.on ? (double) crop.from / sr : 0.0;
     mashup_detail::finish(mixed, sr, p);
 
     const int final_len = mixed.getNumSamples();

@@ -26,6 +26,7 @@
 #include "NativeCompatibility.h"
 #include "NativeAlgorithmicSeparator.h"
 #include "NativeRemixEngines.h"   // engines::detail::apply_iir_filter, apply_reverb
+#include "NativeWavWriter.h"     // wav::Marker
 
 namespace autoremix::dsp::engines {
 
@@ -96,6 +97,9 @@ struct MashupResult {
     double      b_offset_sec         = 0.0;
     std::string note;                      // arrangement fallbacks / why nothing was rendered
     double      preview_start_sec = 0.0;   // preview: its start in the full render's timeline
+    // Plan 37-01 (EX-03): markers on the returned buffer's timeline (sections,
+    // user cues, transition points), sorted.
+    std::vector<wav::Marker> markers;
 };
 
 namespace mashup_detail {
@@ -186,6 +190,41 @@ inline void crop_output(juce::AudioBuffer<float>& mixed, const Crop& crop)
     for (int c = 0; c < mixed.getNumChannels(); ++c)
         if (to > from) out.copyFrom(c, 0, mixed, c, from, to - from);
     mixed = std::move(out);
+}
+
+/** Section starts and user cues of one track as markers (EX-03): track time t
+ *  lands at output sample offset + t · stretch · sr. Only track times in
+ *  [from_sec, to_sec) are kept; `prefix` goes before each name ("B ").  */
+inline void track_markers(std::vector<wav::Marker>& out, const analysis::TrackAnalysis* ta,
+                          const std::vector<analysis::CuePoint>& cues, double stretch, double sr,
+                          long long offset, double from_sec = 0.0, double to_sec = 1e12,
+                          const std::string& prefix = {})
+{
+    auto add = [&](const std::string& name, double t) {
+        if (name.empty() || t < from_sec || t >= to_sec) return;
+        out.push_back({ prefix + name, offset + std::llround(t * stretch * sr) });
+    };
+    if (ta) {
+        const auto& bt = ta->structure.bar_times;
+        for (const auto& s : ta->sections)
+            if (s.start_bar >= 0 && s.start_bar < (int) bt.size()) add(s.label, bt[(size_t) s.start_bar]);
+    }
+    for (const auto& c : cues) add(c.name, c.position_sec);
+}
+
+/** Markers on the final buffer: shifted by a preview crop, the ones outside
+ *  [0, length) dropped, sorted by position. */
+inline void finish_markers(std::vector<wav::Marker>& m, const Crop& crop, int length)
+{
+    const long long shift = crop.on ? crop.from : 0;
+    std::vector<wav::Marker> kept;
+    for (auto mk : m) {
+        mk.sample -= shift;
+        if (mk.sample >= 0 && mk.sample < length) kept.push_back(std::move(mk));
+    }
+    std::stable_sort(kept.begin(), kept.end(),
+                     [](const wav::Marker& a, const wav::Marker& b) { return a.sample < b.sample; });
+    m = std::move(kept);
 }
 
 /** Overlay-style preview: 2 × preview_bars of A's output bars from preview_bars
@@ -488,6 +527,9 @@ mashup(const separators::NativeStems& a,
     result.semitone_shift_b  = delta_b;
     result.tempo_ratio_b     = ratio_b;
     result.gain_db_b         = gain_db_b;
+    // A's timeline (EX-03): its sections and user cues.
+    mashup_detail::track_markers(result.markers, p.analysis_a, p.cues_a, stretch_a, sr, 0);
+    mashup_detail::finish_markers(result.markers, crop, final_len);
     return result;
 }
 

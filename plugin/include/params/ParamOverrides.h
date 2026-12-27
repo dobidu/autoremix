@@ -226,14 +226,23 @@ inline bool param_applies(const std::string& engine, std::string_view param_id)
 
 // ── Render ──────────────────────────────────────────────────────────────────
 
+/** What the WAV writer needs to know about a remix render (plan 37-01). */
+struct RenderInfo {
+    std::vector<autoremix::dsp::wav::Marker> markers;   // on the output timeline
+    double      tempo_bpm = 0.0;                          // 0 = unknown
+    std::string key;                                      // "" = unknown
+};
+
 /** Stems (taken by value: gains are applied in place) → rendered remix. */
 inline juce::AudioBuffer<float> render_stems(sep::NativeStems stems, double sr,
                                              const pre::NativeRemixPreset* preset,
                                              const autoremix::RemixParams& p,
                                              juce::AudioFormatManager& fmt,
                                              const autoremix::dsp::analysis::TrackAnalysis* track = nullptr,
-                                             const std::vector<autoremix::dsp::analysis::CuePoint>& user_cues = {})
+                                             const std::vector<autoremix::dsp::analysis::CuePoint>& user_cues = {},
+                                             RenderInfo* info = nullptr)
 {
+    if (info) *info = {};
     const auto g = effective_gains(p);
     juce::AudioBuffer<float>* parts[4] = { &stems.vocals, &stems.drums, &stems.bass, &stems.other };
     for (size_t i = 0; i < 4; ++i)
@@ -250,12 +259,22 @@ inline juce::AudioBuffer<float> render_stems(sep::NativeStems stems, double sr,
     else if (engine == "effect_chain" && preset)
         out = eng::process_effect_chain(stems, override_chain(preset->effects, base, p), preset->stem_mix, sr);
     else if (engine == "structured_remix" && preset)
-        out = eng::structured_remix(stems, sr, ep, *preset, fmt, track, user_cues);
+        out = eng::structured_remix(stems, sr, ep, *preset, fmt, track, user_cues, info ? &info->markers : nullptr);
     else
         out = eng::chopped_and_screwed(stems, sr, ep);
 
-    if (const auto s = chop_post_step(p, engine))
+    // Tempo and key of the output (EX-03), where the engine moves the whole
+    // track by one tempo factor and pitch shift.
+    if (info && track
+        && (engine == "chopped_screwed" || engine == "slowed_reverb" || engine == "structured_remix")) {
+        if (track->tempo_bpm > 0.0) info->tempo_bpm = track->tempo_bpm * (double) ep.tempo_factor;
+        info->key = autoremix::dsp::wav::shift_key(track->key, (int) std::lround(ep.pitch_shift_semi));
+    }
+
+    if (const auto s = chop_post_step(p, engine)) {
         out = eng::detail::dispatch_op(s->op, out, sr, s->params);
+        if (info) info->markers.clear();   // the chop reorders the timeline
+    }
     return out;
 }
 

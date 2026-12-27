@@ -100,6 +100,14 @@ public:
         save_btn_.onClick = [this] { saveOutput(); };
         save_btn_.setVisible(false);
 
+        // Format of the written file (plan 37-01), next to Save.
+        addChildComponent(format_lbl_);
+        format_lbl_.setComponentID("export_format_label");
+        format_lbl_.setFont(juce::FontOptions(12.0f));
+        format_lbl_.setColour(juce::Label::textColourId, juce::Colour(AR::COMMENT));
+        format_lbl_.setTooltip("Output format (export_format host parameter): 24-bit and 16-bit are dithered, "
+                               "peaks held at -1 dBTP, section markers inside the WAV");
+
         addAndMakeVisible(new_remix_btn_);
         new_remix_btn_.setButtonText("New Remix");
         new_remix_btn_.setComponentID("primary");
@@ -380,6 +388,8 @@ public:
                 remix_btn_    .setBounds(actionBar.removeFromLeft(playW));
                 actionBar.removeFromLeft(6);
                 save_btn_     .setBounds(actionBar.removeFromLeft(80));
+                actionBar.removeFromLeft(6);
+                format_lbl_   .setBounds(actionBar.removeFromLeft(120));
                 if (mashup)
                     new_mashup_btn_.setBounds(actionBar.removeFromRight(140));
                 else
@@ -428,6 +438,8 @@ private:
         }
 
         save_btn_      .setVisible(done);
+        format_lbl_    .setVisible(done);
+        if (done) format_lbl_.setText(writtenFormatText(), juce::dontSendNotification);
         new_remix_btn_ .setVisible(done && !mashup);
         new_mashup_btn_.setVisible(done && mashup);
 
@@ -569,6 +581,18 @@ private:
         return juce::String::fromUTF8("\xE2\x96\xA0 Track B");
     }
 
+    /** "WAV 24-bit" etc., read from the written file's header. */
+    juce::String writtenFormatText() const
+    {
+        juce::WavAudioFormat wav;
+        auto in = juce::File(ctx_.output_path).createInputStream();
+        if (!in) return {};
+        std::unique_ptr<juce::AudioFormatReader> r(wav.createReaderFor(in.release(), true));
+        if (!r) return {};
+        if (r->usesFloatingPointData) return "WAV 32-bit float";
+        return "WAV " + juce::String((int) r->bitsPerSample) + "-bit";
+    }
+
     void saveOutput()
     {
         const juce::File rendered(ctx_.output_path);
@@ -635,6 +659,7 @@ private:
     juce::TextButton remix_btn_;
     juce::TextButton track_b_btn_;
     juce::TextButton save_btn_;
+    juce::Label      format_lbl_;
     juce::TextButton new_remix_btn_;
     juce::TextButton new_mashup_btn_;
     juce::TextButton new_file_btn_;

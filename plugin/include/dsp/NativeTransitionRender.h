@@ -188,6 +188,14 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
     result.transition_start_sec = (double) ws / sr;
     result.transition_bars      = w.bars;
     result.b_offset_sec         = (double) b_place / sr;
+    // Markers (EX-03): A's sections before the window, the window, then B's
+    // sections from the window's end ("B drop" when B has one).
+    mashup_detail::track_markers(result.markers, &ta, p.cues_a, stretch_a, sr, 0, 0.0, w.a_start_sec);
+    result.markers.push_back({ "Transition start", ws });
+    result.markers.push_back({ "Transition end", we });
+    mashup_detail::track_markers(result.markers, &tb, p.cues_b, stretch_b, sr, b_place,
+                                 (double) (we - b_place) / (stretch_b * sr), 1e12, "B ");
+    mashup_detail::finish_markers(result.markers, crop, final_len);
     return result;
 }
 
@@ -301,6 +309,14 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
     result.transition_start_sec = (double) ws / sr;
     result.transition_bars      = h.bars;
     result.b_offset_sec         = (double) b_place / sr;
+    // Markers (EX-03): A's sections before the window, the window, B's drop at
+    // its end and B's later sections.
+    mashup_detail::track_markers(result.markers, &ta, p.cues_a, t.stretch_a, sr, 0, 0.0,
+                                 (double) ws / (t.stretch_a * sr));
+    result.markers.push_back({ "Transition start", ws });
+    result.markers.push_back({ "Transition end", we });
+    mashup_detail::track_markers(result.markers, &tb, p.cues_b, t.stretch_b, sr, b_place, b_drop, 1e12, "B ");
+    mashup_detail::finish_markers(result.markers, crop, final_len);
     return result;
 }
 

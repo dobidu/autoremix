@@ -279,8 +279,7 @@ mix_sample_into(juce::AudioBuffer<float>&       dest,
         for (int c = 0; c < dest_ch; ++c) {
             const int src_c = (samp_ch == 1) ? 0 : std::min(c, samp_ch - 1);
             const float s   = sample.getSample(src_c, i) * gain * env;
-            dest.setSample(c, dst_i,
-                juce::jlimit(-1.0f, 1.0f, dest.getSample(c, dst_i) + s));
+            dest.setSample(c, dst_i, dest.getSample(c, dst_i) + s);   // no clamp: the output stage holds the peak (R-39)
         }
     }
 }

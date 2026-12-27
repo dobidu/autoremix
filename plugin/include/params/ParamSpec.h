@@ -99,6 +99,9 @@ inline constexpr std::array<const char*, 5> kTransitionNames {
     "Crossfade", "Bass swap", "Echo out", "Vocal echo out", "Filter sweep" };
 inline constexpr std::array<const char*, 4> kCurveValues { "equal_power", "linear", "s_curve", "cut" };
 inline constexpr std::array<const char*, 4> kCurveNames  { "Equal power", "Linear", "S-curve", "Cut" };
+// Output file format (plan 37-01): ids match dsp::wav::format_from_id.
+inline constexpr std::array<const char*, 3> kExportFormatValues { "wav24", "wav16", "wav32f" };
+inline constexpr std::array<const char*, 3> kExportFormatNames  { "WAV 24-bit", "WAV 16-bit", "WAV 32-bit float" };
 
 /** Index of `value` in `values` (0 when not listed). */
 template <std::size_t N>
@@ -157,12 +160,13 @@ inline constexpr std::array<BoolSpec, 14> kBools {{
     { id::mash_swap_ab,     "Mashup swap tracks",      false },
 }};
 
-inline constexpr std::array<ChoiceSpec, 5> kChoices {{
+inline constexpr std::array<ChoiceSpec, 6> kChoices {{
     { id::chop_mode,        "Chop mode",          0, kChopModeNames.data(),    kNumChopModes },
     { id::mash_mode,        "Mashup mode",        0, kMashModeNames.data(),    (int) kMashModeNames.size() },
     { id::mash_arrangement, "Mashup arrangement", 0, kArrangementNames.data(), (int) kArrangementNames.size() },
     { id::mash_transition,  "Mashup transition",  0, kTransitionNames.data(),  (int) kTransitionNames.size() },
     { id::mash_curve,       "Mashup curve",       0, kCurveNames.data(),       (int) kCurveNames.size() },
+    { id::export_format,    "Export format",      0, kExportFormatNames.data(), (int) kExportFormatNames.size() },
 }};
 
 /** Rows that are host parameters. The last float row only bounds legacy

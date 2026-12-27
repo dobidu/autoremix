@@ -16,7 +16,8 @@ cmake --preset tsan && setarch x86_64 -R cmake --build --preset tsan
 ctest --preset tsan          # the preset already wraps each test in setarch -R
 ```
 
-- `autoremix_tests`: DSP and analysis on synthetic signals (`tests/support/SignalFactory.h`).
+- `autoremix_tests`: DSP and analysis on synthetic signals (`tests/support/SignalFactory.h`);
+  `[output]` covers the output stage, dither and WAV markers (plan 37-01).
 - `autoremix_plugin_tests`: processor, editor lifetime, background jobs, model download.
 - Editor tests need a display. On a headless Linux machine, prefix with `xvfb-run -a`.
 - `R-17` (lock-free `processBlock`) is skipped by design; it is a manual check.
@@ -84,5 +85,6 @@ Before a release, in any VST3 host on each platform:
 - [ ] Solo and mute each stem; previews play in the host's output.
 - [ ] Render one style of each kind (simple, op chain, structured); the result plays and drags into the host.
 - [ ] Mashup two files with different sample rates; the result keeps the pitch.
+- [ ] Drag a structured remix and a transition into the host: the WAV's markers show on the timeline; a 16-bit render (export_format) plays.
 - [ ] Close and reopen the editor during a render; no crash, the render finishes.
 - [ ] The track's own audio passes through while the plugin is inserted.

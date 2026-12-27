@@ -21,6 +21,8 @@
 #include "dsp/NativeEffectChainEngine.h"
 #include "dsp/NativeStructuredRemixEngine.h"
 #include "dsp/NativeMashupEngine.h"
+#include "dsp/NativeOutputStage.h"
+#include "dsp/NativeWavWriter.h"
 #include "dsp/NativeResample.h"
 #include "dsp/NativePresetTypes.h"
 #include "dsp/ModelDownloader.h"
@@ -78,17 +80,21 @@ load_audio(juce::AudioFormatManager& fmt, const juce::File& f)
     return { std::move(buf), sr };
 }
 
+/** Stems for the cache: 24-bit, no dither, no markers (intermediate files). */
 inline bool write_wav(const juce::File& dest, const juce::AudioBuffer<float>& buf, double sr)
 {
-    dest.deleteFile();
-    auto os = std::unique_ptr<juce::FileOutputStream>(dest.createOutputStream());
-    if (!os) return false;
-    juce::WavAudioFormat wav;
-    auto writer = std::unique_ptr<juce::AudioFormatWriter>(
-        wav.createWriterFor(os.get(), sr, static_cast<unsigned>(buf.getNumChannels()), 24, {}, 0));
-    if (!writer) return false;
-    os.release();   // writer owns the stream now
-    return writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
+    autoremix::dsp::wav::WavOptions o;
+    o.dither = false;
+    return autoremix::dsp::wav::write(dest, buf, sr, o);
+}
+
+/** A finished render (plan 37-01): the output stage (−1 dBTP, R-39), then the
+ *  chosen format with dither and markers (EX-02, EX-03). */
+inline bool write_render(const juce::File& dest, juce::AudioBuffer<float>& buf, double sr,
+                         autoremix::dsp::wav::WavOptions o)
+{
+    autoremix::dsp::output::finish_output(buf);
+    return autoremix::dsp::wav::write(dest, buf, sr, o);
 }
 
 inline autoremix::StemPaths
@@ -430,6 +436,7 @@ render_remix(juce::AudioFormatManager& fmt,
 
     // Parameter values → engine call: overrides, chop, stem mix (34.5-08).
     juce::AudioBuffer<float> out_buf;
+    autoremix::params::RenderInfo info;
     try {
         // fmt is processor-owned and only used for createReaderFor(), which is
         // safe to call concurrently once formats are registered.
@@ -437,14 +444,19 @@ render_remix(juce::AudioFormatManager& fmt,
         // places slots and samples by its sections and cues.
         const auto track = cache.lookup(stems.source_hash);
         out_buf = autoremix::params::render_stems(std::move(native_stems), sr, preset, params, fmt,
-                                                  track ? &*track : nullptr, user_cues);
+                                                  track ? &*track : nullptr, user_cues, &info);
     } catch (const std::exception& e) {
         result.error_message = std::string("engine exception: ") + e.what();
         return result;
     }
     if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
 
-    if (!io::write_wav(juce::File(out_path.string()), out_buf, sr)) {
+    autoremix::dsp::wav::WavOptions wo;
+    wo.format    = autoremix::dsp::wav::format_from_id(params.export_format);
+    wo.markers   = std::move(info.markers);
+    wo.tempo_bpm = info.tempo_bpm;
+    wo.key       = info.key;
+    if (!io::write_render(juce::File(out_path.string()), out_buf, sr, std::move(wo))) {
         result.error_message = "WAV write failed";
         return result;
     }
@@ -546,7 +558,12 @@ run_mashup(juce::AudioFormatManager& fmt,
                             + juce::File(juce::String(params.file_b.string())).getFileNameWithoutExtension()
                             + (params.preview ? "_preview.wav" : "_mashup.wav");
         const auto out_path = out_dir.getChildFile(out_name);
-        if (!io::write_wav(out_path, mr.buffer, sr_a)) {
+        autoremix::dsp::wav::WavOptions wo;
+        wo.format    = autoremix::dsp::wav::format_from_id(params.export_format);
+        wo.markers   = std::move(mr.markers);
+        wo.tempo_bpm = mr.target_bpm;
+        wo.key       = autoremix::dsp::wav::shift_key(mr.target_key, (int) std::lround(mp.master_pitch_offset_semi));
+        if (!io::write_render(out_path, mr.buffer, sr_a, std::move(wo))) {
             result.error_message = "Mashup WAV write failed";
             return result;
         }

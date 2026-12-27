@@ -28,6 +28,7 @@
 #include "NativeRemixEngines.h"     // chopped_and_screwed, mix_stems_equal, TimePitchStretcher
 #include "NativeSampleLibrary.h"
 #include "NativeSampleEngine.h"
+#include "NativeWavWriter.h"       // wav::Marker
 #include "TimePitchStretcher.h"
 
 namespace autoremix::dsp::engines {
@@ -183,8 +184,10 @@ structured_remix(const separators::NativeStems& stems, double sr,
                  const presets::NativeRemixPreset& preset,
                  juce::AudioFormatManager& fmt,
                  const analysis::TrackAnalysis* track = nullptr,
-                 const std::vector<analysis::CuePoint>& user_cues = {})
+                 const std::vector<analysis::CuePoint>& user_cues = {},
+                 std::vector<wav::Marker>* markers = nullptr)
 {
+    if (markers) markers->clear();
 
     // Fallback when structure is disabled or arrangement is empty
     if (!preset.structure.enabled || preset.structure.arrangement.empty())
@@ -226,6 +229,13 @@ structured_remix(const separators::NativeStems& stems, double sr,
 
         detail_structured::apply_section_layer(section, slot.layer);
 
+        // One marker per placed slot (EX-03), named after its anchor.
+        if (markers) {
+            std::string name = slot.source_anchor;
+            if (name.rfind("cue:", 0) == 0) name = name.substr(4);
+            markers->push_back({ name, (long long) output.getNumSamples() });
+        }
+
         // Loop slot.loop_count times
         const int loops = std::max(1, slot.loop_count);
         for (int lp = 0; lp < loops; ++lp) {
@@ -235,8 +245,10 @@ structured_remix(const separators::NativeStems& stems, double sr,
         }
     }
 
-    if (output.getNumSamples() == 0)
+    if (output.getNumSamples() == 0) {
+        if (markers) markers->clear();
         return chopped_and_screwed(stems, sr, p);
+    }
 
     // 3b. Apply samples from user library
     if (!preset.structure.samples.empty()) {
@@ -304,7 +316,11 @@ structured_remix(const separators::NativeStems& stems, double sr,
         tps.setTimeRatio(1.0 / (double) p.tempo_factor);
         if (std::abs(p.pitch_shift_semi) > 1e-3f)
             tps.setPitchSemitones((double) p.pitch_shift_semi);
+        const double pre_len = (double) std::max(1, output.getNumSamples());
         output = tps.process(output);
+        if (markers)   // the stretch moves the slot starts with it
+            for (auto& m : *markers)
+                m.sample = std::llround((double) m.sample * output.getNumSamples() / pre_len);
     }
 
     // 5. Light reverb

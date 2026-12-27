@@ -152,6 +152,8 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
     result.gain_db_b        = t.gain_db_b;
     result.b_offset_sec     = (double) off / sr;
     result.note             = "Phrase lock: " + lock.anchor;
+    mashup_detail::track_markers(result.markers, &ta, p.cues_a, t.stretch_a, sr, 0);   // A's timeline (EX-03)
+    mashup_detail::finish_markers(result.markers, crop, final_len);
     return result;
 }
 

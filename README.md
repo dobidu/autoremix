@@ -172,6 +172,25 @@ switch between them; click either waveform to seek. **Save** writes the WAV wher
 (`<song>_remix.wav`), and `.wav` is added when the name has no extension.
 **New Remix** keeps your stems and goes back to the style screen.
 
+Every render (remix, mashup, preview) ends the same way:
+
+- **Peaks.** The true peak (4× oversampled) is held at −1 dBTP by a gain trim. Effects no longer
+  clip at full scale along the way.
+- **Format.** WAV 24-bit by default, or 16-bit or 32-bit float, set by the `export_format` host
+  parameter. 24-bit and 16-bit are dithered (TPDF), so fades and quiet passages carry no
+  truncation distortion. The format is shown next to **Save**.
+- **Markers.** The WAV carries markers that DAWs read:
+  - cue points with names;
+  - tempo and root key (ACID chunk);
+  - tempo and key in words in the BWF description.
+
+  Which markers appear depends on the render:
+  - **Structured styles:** one marker per arrangement slot.
+  - **Overlay mashups and arrangements:** track A's sections and cues.
+  - **Transitions:** A's sections before the window, `Transition start` / `Transition end`, then
+    B's sections (`B drop` and so on).
+  - **Previews:** the markers inside the preview window.
+
 ![Remix done, remix playing](docs/screenshots/07_render_done.png)
 
 ### 6. Mashup two tracks

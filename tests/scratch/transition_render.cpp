@@ -15,7 +15,10 @@
 
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
+#include "dsp/NativeLoudness.h"
 #include "dsp/NativeMashupEngine.h"
+#include "dsp/NativeOutputStage.h"
+#include "dsp/NativeWavWriter.h"
 #include "dsp/NativeResample.h"
 #include "dsp/NativeSuggestions.h"
 #include "dsp/NativeTrackAnalysis.h"
@@ -58,6 +61,24 @@ bool write(const juce::File& f, const juce::AudioBuffer<float>& b)
     auto w = os ? wav.createWriterFor(os, juce::AudioFormatWriterOptions{}.withSampleRate(kSr)
                       .withNumChannels(b.getNumChannels()).withBitsPerSample(16)) : nullptr;
     return w && w->writeFromAudioSampleBuffer(b, 0, b.getNumSamples());
+}
+
+/** A render as the plugin writes it (plan 37-01): output stage, 24-bit with
+ *  dither and the markers; prints the true peak and the marker names. */
+void write_render(const juce::File& f, eng::MashupResult r)
+{
+    autoremix::dsp::output::finish_output(r.buffer);
+    autoremix::dsp::wav::WavOptions o;
+    o.markers = r.markers;
+    o.tempo_bpm = r.target_bpm;
+    o.key = r.target_key;
+    autoremix::dsp::wav::write(f, r.buffer, kSr, o);
+    const double tp = autoremix::dsp::loudness::peaks(r.buffer).second;
+    std::string names;
+    for (const auto& m : r.markers)
+        names += (names.empty() ? "" : ", ") + m.name + "@" + juce::String((double) m.sample / kSr, 1).toStdString();
+    std::printf("      -> %.2f dBTP, %d markers: %s\n", 20.0 * std::log10(std::max(tp, 1e-9)),
+                (int) r.markers.size(), names.c_str());
 }
 
 struct Track { sep::NativeStems stems; an::TrackAnalysis analysis; juce::String name; };
@@ -178,10 +199,10 @@ int main(int argc, char** argv)
                 }
                 const double pk = peak(r.buffer);
                 bad += std::isfinite(pk) ? 0 : 1;
-                write(out_dir.getChildFile(a.name + "_x_" + b.name + "_" + tag + ".wav"), r.buffer);
                 std::printf("  %-34s length %.1f s%s, peak %.2f %s\n", tag.toRawUTF8(), r.length_sec,
                             preview ? (" from " + std::to_string((int) r.preview_start_sec) + " s").c_str() : "",
                             pk, r.note.c_str());
+                write_render(out_dir.getChildFile(a.name + "_x_" + b.name + "_" + tag + ".wav"), r);
             }
         }
         std::printf("%d problems\n", bad);
@@ -211,11 +232,11 @@ int main(int argc, char** argv)
             const double pk = peak(r.buffer);
             const bool ok = std::isfinite(pk);
             bad += ok ? 0 : 1;
-            write(out_dir.getChildFile(x.name + "_x_" + y.name + "_" + tag + ".wav"), r.buffer);
             std::printf("  %-26s length %.1f s (A %.1f s), B offset %.2f s, stretch %.3f (ratio %.2f), shift %+d, window %d bars at %.1f s, peak %.2f, %s%s\n",
                         tag.toRawUTF8(), r.length_sec, x.analysis.duration_sec, r.b_offset_sec, r.stretch_factor_b,
                         r.tempo_ratio_b, r.semitone_shift_b, r.transition_bars, r.transition_start_sec, pk,
                         r.note.c_str(), ok ? "" : " NOT FINITE");
+            write_render(out_dir.getChildFile(x.name + "_x_" + y.name + "_" + tag + ".wav"), r);
         }
         std::printf("%d problems\n", bad);
         return bad == 0 ? 0 : 1;
@@ -237,11 +258,11 @@ int main(int argc, char** argv)
         const bool ok = std::isfinite(pk);
         bad += ok ? 0 : 1;
         const auto f = out_dir.getChildFile(a.name + "_to_" + b.name + "_" + tag + ".wav");
-        write(f, r.buffer);
         std::printf("  %-18s window %d bars at %s, length %.1f s, B stretch %.3f (ratio %.2f), shift %+d, gain %+.1f dB, peak %.2f%s\n",
                     tag.toRawUTF8(), r.transition_bars,
                     juce::String(r.transition_start_sec, 1).toRawUTF8(), r.length_sec, r.stretch_factor_b,
                     r.tempo_ratio_b, r.semitone_shift_b, r.gain_db_b, pk, ok ? "" : " NOT FINITE");
+        write_render(f, r);
     }
     std::printf("%d problems\n", bad);
     return bad == 0 ? 0 : 1;

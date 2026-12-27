@@ -418,7 +418,7 @@ structural_cut(const juce::AudioBuffer<float>& in, double /*sr*/, const OpParams
 // Phase 32-01: distortion + delay ops
 // ───────────────────────────────────────────────────────────────────────────
 
-// Tube saturation via tanh soft-clip with drive. Output normalized to [-1, 1].
+// Tube saturation via tanh soft-clip with drive, then loudness-normalised.
 inline juce::AudioBuffer<float>
 saturation(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 {
@@ -484,8 +484,8 @@ delay_pingpong(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
         const float inL = src.getSample(0, i);
         const float inR = src.getSample(1, i);
 
-        out.setSample(0, i, juce::jlimit(-1.0f, 1.0f, inL + sw * dR));
-        out.setSample(1, i, juce::jlimit(-1.0f, 1.0f, inR + sw * dL));
+        out.setSample(0, i, inL + sw * dR);
+        out.setSample(1, i, inR + sw * dL);
 
         delL[static_cast<size_t>(idx)] = inL + fb * dL;
         delR[static_cast<size_t>(idx)] = inR + fb * dR;
@@ -520,7 +520,7 @@ delay_tape(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
             // Read before writing: delay is counted from the previous sample.
             const float delayed = line.read(base + mod - 1.0);
             line.push(d[i] + fb * delayed);
-            d[i] = juce::jlimit(-1.0f, 1.0f, d[i] + delayed);
+            d[i] = d[i] + delayed;
         }
     }
     return out;
@@ -546,7 +546,7 @@ delay_reverse(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
             std::vector<float> chunk(d + s, d + end);
             std::reverse(chunk.begin(), chunk.end());
             for (int k = 0; k < len; ++k)
-                d[s + k] = juce::jlimit(-1.0f, 1.0f, chunk[static_cast<size_t>(k)] + fb * prev[static_cast<size_t>(k)]);
+                d[s + k] = chunk[static_cast<size_t>(k)] + fb * prev[static_cast<size_t>(k)];
             prev.assign(d + s, d + end);
             prev.resize(static_cast<size_t>(win), 0.0f);
         }
@@ -575,7 +575,7 @@ delay_dotted(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
             const int idx = i % dly;
             const float delayed = buf[static_cast<size_t>(idx)];
             buf[static_cast<size_t>(idx)] = d[i] + fb * delayed;
-            d[i] = juce::jlimit(-1.0f, 1.0f, d[i] + delayed);
+            d[i] = d[i] + delayed;
         }
     }
     return out;
@@ -742,8 +742,7 @@ vinyl_sim(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 
             // Crackle bursts (Bernoulli event → 5 ms noise burst)
             if (crack_burst > 0) {
-                d[i] = juce::jlimit(-1.0f, 1.0f,
-                    d[i] + (float) (p.crackle_amount * rng.uniform(-1.0, 1.0)));
+                d[i] = d[i] + (float) (p.crackle_amount * rng.uniform(-1.0, 1.0));
                 --crack_burst;
             } else if (rng.uniform01() < 0.0001) {
                 crack_burst = burst_len;

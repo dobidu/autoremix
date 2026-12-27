@@ -100,6 +100,8 @@ inline autoremix::RemixParams snapshot_remix(const juce::AudioProcessorValueTree
     p.drums_tempo_factor = get_plain(s, id::drums_tempo);
     p.chop_beats         = get_plain(s, id::chop_beats);
     p.chop_mode          = (int) std::lround(get_plain(s, id::chop_mode));
+    p.export_format      = kExportFormatValues[(size_t) std::clamp(
+        (int) std::lround(get_plain(s, id::export_format)), 0, (int) kExportFormatValues.size() - 1)];
     float* gains[4] = { &p.vocals_gain, &p.drums_gain, &p.bass_gain, &p.other_gain };
     for (size_t i = 0; i < 4; ++i) {
         *gains[i]  = get_plain(s, id::gain[i]);
@@ -169,6 +171,7 @@ inline void fill_mashup(const juce::AudioProcessorValueTreeState& s, autoremix::
     m.arrangement      = pick(kArrangementValues, id::mash_arrangement);
     m.transition_type  = pick(kTransitionValues, id::mash_transition);
     m.crossfade_curve  = pick(kCurveValues, id::mash_curve);
+    m.export_format    = pick(kExportFormatValues, id::export_format);
     m.transition_bars  = (int) std::lround(get_plain(s, id::mash_transition_bars));
     m.auto_tempo_ratio = get_plain(s, id::mash_auto_tempo)  > 0.5f;
     m.auto_key_shift   = get_plain(s, id::mash_auto_key)    > 0.5f;

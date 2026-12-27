@@ -30,6 +30,15 @@
 #include <unordered_map>
 
 namespace {
+/** The user-placed cues of a list (structured-style anchors, 36-03). */
+std::vector<autoremix::dsp::analysis::CuePoint> user_cues(const std::vector<autoremix::dsp::analysis::CuePoint>& all)
+{
+    std::vector<autoremix::dsp::analysis::CuePoint> out;
+    for (const auto& c : all)
+        if (c.source != "auto") out.push_back(c);
+    return out;
+}
+
 static const juce::StringArray kAudioExts {
     ".wav", ".aif", ".aiff", ".mp3", ".flac", ".ogg", ".m4a"
 };
@@ -826,10 +835,13 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
         case ScreenId::Render: {
             auto* s = new ScreenRender(
                 ctx_,
-                [fmt = &audioProcessor.getFormatManager(), presets = native_remix_presets_]
+                [fmt = &audioProcessor.getFormatManager(), presets = native_remix_presets_,
+                 cues = user_cues(ctx_.cue_points)]
                 (const autoremix::StemPaths& stems, const autoremix::RemixParams& params,
                  const std::filesystem::path& out, const autoremix::jobs::CancelToken& token) {
-                    return autoremix::jobs::render_remix(*fmt, presets, stems, params, out, token);
+                    // The default cache is the on-disk analysis cache: structured
+                    // styles anchor slots on its sections and cues (36-03).
+                    return autoremix::jobs::render_remix(*fmt, presets, stems, params, out, token, {}, cues);
                 }
             );
             newScreen.reset(s);

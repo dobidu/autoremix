@@ -21,11 +21,11 @@
     "arrangement": [
       { "section": "intro", "length_bars": 4, "anchor": "first",
         "layer": { "vocals": 0.8, "drums": 0.6, "bass": 0.0, "other": 0.6 } },
-      { "section": "verse", "length_bars": 8, "anchor": "second",
+      { "section": "verse", "length_bars": 8, "anchor": "verse",
         "layer": { "vocals": 1.0, "drums": 1.0, "bass": 1.0, "other": 0.9 } },
-      { "section": "drop", "length_bars": 8, "anchor": "energy_peak", "loop": 2,
+      { "section": "drop", "length_bars": 8, "anchor": "drop", "loop": 2,
         "layer": { "vocals": 0.6, "drums": 1.4, "bass": 1.5, "other": 1.0 } },
-      { "section": "outro", "length_bars": 4, "anchor": "last",
+      { "section": "outro", "length_bars": 4, "anchor": "outro",
         "layer": { "vocals": 0.7, "drums": 0.5, "bass": 0.6, "other": 0.5 } }
     ],
     "samples": [

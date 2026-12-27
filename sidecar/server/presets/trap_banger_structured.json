@@ -28,19 +28,19 @@
       {
         "section": "verse",
         "length_bars": 8,
-        "anchor": "second",
+        "anchor": "verse",
         "layer": { "vocals": 1.0, "drums": 1.0, "bass": 1.0, "other": 0.8 }
       },
       {
         "section": "drop",
         "length_bars": 8,
-        "anchor": "energy_peak",
+        "anchor": "drop",
         "layer": { "vocals": 0.5, "drums": 1.5, "bass": 1.5, "other": 0.7 }
       },
       {
         "section": "outro",
         "length_bars": 4,
-        "anchor": "last",
+        "anchor": "outro",
         "layer": { "vocals": 0.5, "drums": 0.6, "bass": 0.6, "other": 0.4 }
       }
     ],

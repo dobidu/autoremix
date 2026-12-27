@@ -231,7 +231,7 @@ loaded file.
 | Dub Wise | effect chain | Tape echo on vocals, dotted delay throws, heavy bass |
 | Trap Banger (Structured) | `structured_remix` | Sparse intro → verse → heavy drop → filtered outro |
 | Trap Banger (With Samples) | `structured_remix` | Same, plus your riser and impact samples placed automatically |
-| Festival Lift (Structured) | `structured_remix` | Stripped intro, full verse, doubled drop at the energy peak |
+| Festival Lift (Structured) | `structured_remix` | Stripped intro, full verse, doubled drop on the labelled drop |
 
 ## Mashup templates
 
@@ -284,6 +284,18 @@ A, and a filter sweep (A high-passed out, B low-passed in); a synthesised riser 
 into B. B stays at A's tempo after the window. Both tracks need an analysis; `NativeTransitions.h`
 holds the primitives.
 
+**Arrangements (engine only, no UI yet).** `arrangement` picks a template, and each one needs both
+analyses. Every template except breakdown-to-drop keeps A's timeline, and B is phrase-locked onto it.
+The lock anchors on the first of: a user cue with the same name on both tracks, then B's first main
+bar on A's, then bar 0 on bar 0. The overlay can use the same lock with `phrase_lock`. The templates:
+- `drum_swap`: B's drums under A's main sections, switched on 8-bar phrase edges; A's drums elsewhere.
+- `vocal_over_instrumental`: A's vocal over B's drums, bass and other. The instrumental gets a dynamic
+  cut around 2 kHz that follows the vocal, and the vocal is ridden up or down by at most 6 dB.
+- `half_time`: B at half or double A's tempo, so one B bar spans two A bars. If that needs more than a
+  25 % stretch, nothing is rendered.
+- `breakdown_to_drop`: A's last build or breakdown before a drop, with a riser. A's low end is filtered
+  out and A echoes out, and B lands on its drop.
+
 ---
 
 ## Custom presets
@@ -323,8 +335,16 @@ same folder make good starting points.
 }
 ```
 
-**Structured style.** It arranges song sections. `anchor` is one of `first`, `second`, `last` or
-`energy_peak`. `layer` sets the stem gains for that slot.
+**Structured style.** It arranges song sections. `anchor` is one of the following:
+- `first`, `second`, `last`, `energy_peak` or `bar:N`;
+- a section label (`intro`, `verse`, `build`, `drop`, `breakdown`, `outro`), optionally `:N` for the
+  N-th one (`drop:2`);
+- `cue:NAME`, which matches a user cue first, then an auto cue.
+
+Labels and cues come from the track's cached analysis. When an anchor is not found, the slot falls back
+to the older positions: a drop to the energy peak, a verse to `second`, an outro to the last bars. With
+`length_bars` 0, a label slot takes its section's length. With `"chop_at_cues": true`, a slot with
+length 0 ends at the next cue. `layer` sets the stem gains for that slot.
 
 ```json
 "engine": "structured_remix",
@@ -332,7 +352,7 @@ same folder make good starting points.
   "enabled": true,
   "arrangement": [
     { "section": "intro", "length_bars": 4, "anchor": "first",       "layer": { "vocals": 0.3, "drums": 0.8 } },
-    { "section": "drop",  "length_bars": 8, "anchor": "energy_peak", "layer": { "drums": 1.5, "bass": 1.5 } }
+    { "section": "drop",  "length_bars": 8, "anchor": "drop",        "layer": { "drums": 1.5, "bass": 1.5 } }
   ],
   "samples": [
     { "category": "riser",  "placement": "pre_drop", "gain": 0.8, "fade_ms": 200 },
@@ -430,7 +450,7 @@ flowchart LR
     MIX --> E{Engine}
     E -->|legacy| L["C&S / Slowed / DnB"]
     E -->|effect_chain| C[Ops in order, per stem]
-    E -->|structured_remix| ST[Analyse structure → arrange bars → layer gains → place samples]
+    E -->|structured_remix| ST[Cached analysis or structure pass → arrange bars by label / cue → layer gains → place samples]
     L --> N[LUFS normalise] 
     C --> N
     ST --> N
@@ -559,7 +579,7 @@ does not hear their synthetic lead and bass as voice and bass, so for screenshot
 - **Offline rendering only.** Remixes are rendered, not processed live. Previews are not synced to the host transport.
 - **Algorithmic separator** gives rough stems. Use Demucs for anything you plan to release.
 - **Cue points.** Cues are read from `.cue` sidecars and DJ-software ID3 tags, and placed automatically at each section, but the UI does not show them yet.
-- **Sections.** Labels come from rules over loudness, percussion and low end, not from a trained model; songs that change little get few sections, and a label can be wrong. Structured styles still place their slots by the first, second, last section or the energy peak, not by label yet.
+- **Sections.** Labels come from rules over loudness, percussion and low end, not from a trained model; songs that change little get few sections, and a label can be wrong. Structured styles place slots by label when the track has been analysed; a wrong label puts the slot in the wrong place. A quieter first chorus is labelled a drop when a later section of its group is one.
 - **Memory.** Preview clips are fully decoded in memory. Up to six clips are cached, about 100 MB each for a 5-minute stereo stem.
 - **macOS.** The AU and VST3 bundles are not notarised. On macOS 13+, allow them in *System Settings → Privacy & Security*.
 

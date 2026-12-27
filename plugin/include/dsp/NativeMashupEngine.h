@@ -138,12 +138,96 @@ align(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis)
     return s.process(src);
 }
 
+/** Tempo, key and gain targets from two analyses, by the overlay's rules (36-01);
+ *  a forced ratio for B (half-time, 36-03) replaces the auto ratio. */
+struct Targets {
+    double      bpm_a = 0.0, bpm_b = 0.0, target_bpm = 0.0;
+    std::string key_a, key_b, target_key;
+    double      ratio_b = 1.0, stretch_a = 1.0, stretch_b = 1.0;
+    int         delta_a = 0, delta_b = 0;
+    double      gain_db_b = 0.0;
+    float       gain_lin_b = 1.0f;
+};
+
+inline Targets targets(const MashupParams& p, const analysis::TrackAnalysis& ta,
+                       const analysis::TrackAnalysis& tb, double forced_ratio_b = 0.0)
+{
+    Targets t;
+    t.bpm_a = ta.tempo_bpm;
+    t.bpm_b = tb.tempo_bpm;
+    t.key_a = ta.key;
+    t.key_b = tb.key;
+    t.target_bpm = (p.has_target_bpm ? (double) p.target_bpm : t.bpm_a) * (double) p.bpm_modifier;
+    t.target_key = p.target_key.empty() ? t.key_a : p.target_key;
+    auto ratio_for = [&](double bpm) {
+        if (bpm <= 0.0 || t.target_bpm <= 0.0) return 1.0;
+        return std::clamp(bpm / t.target_bpm, kMashupStretchMin, kMashupStretchMax);
+    };
+    t.ratio_b = forced_ratio_b > 0.0 ? forced_ratio_b
+              : p.auto_tempo_ratio && !p.has_target_bpm ? compat::tempo_ratio(t.bpm_a, t.bpm_b).ratio : 1.0;
+    t.stretch_a = ratio_for(t.bpm_a);
+    t.stretch_b = ratio_for(t.bpm_b * t.ratio_b);
+    t.delta_a = analysis::semitone_delta(t.key_a, t.target_key);
+    t.delta_b = p.auto_key_shift && p.target_key.empty()
+              ? compat::best_key_shift(t.key_a, t.key_b).semitones
+              : analysis::semitone_delta(t.key_b, t.target_key);
+    t.gain_db_b = p.auto_gain_match ? compat::main_section_gain_db(ta, tb) : 0.0;
+    t.gain_lin_b = (float) std::pow(10.0, t.gain_db_b / 20.0);
+    return t;
+}
+
+/** Master pitch, reverb and −14 LUFS, as every mashup render ends. */
+inline void finish(juce::AudioBuffer<float>& mixed, double sr, const MashupParams& p)
+{
+    if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {
+        TimePitchStretcher ps((int) sr, mixed.getNumChannels());
+        ps.setPitchSemitones((double) p.master_pitch_offset_semi);
+        mixed = ps.process(mixed);
+    }
+    if (p.master_reverb_mix > 0.0f)
+        mixed = engines::detail::apply_reverb(mixed, sr, p.master_reverb_mix, p.master_reverb_room, 0.5f, 1.0f);
+    analysis::normalize_lufs(mixed, sr, -14.0);
+}
+
+/** One stem of B as the renders prepare it: optional HPF, stretch + shift, gains. */
+inline juce::AudioBuffer<float> prepare_b(const juce::AudioBuffer<float>& src, double sr, const MashupParams& p,
+                                          const Targets& t, float gain)
+{
+    juce::AudioBuffer<float> bb;
+    bb.makeCopyOf(src);
+    if (p.highpass_b_hz > 0.0f)
+        bb = engines::detail::apply_iir_filter(
+            bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
+    bb = align(bb, sr, t.stretch_b, t.delta_b);
+    bb.applyGain(gain * t.gain_lin_b);
+    return bb;
+}
+
+/** `src` copied onto a `total`-sample timeline at `at` (negative: its head is dropped). */
+inline juce::AudioBuffer<float> place(const juce::AudioBuffer<float>& src, int channels, int total, long long at,
+                                      long long limit = LLONG_MAX)
+{
+    juce::AudioBuffer<float> out(channels, std::max(0, total));
+    out.clear();
+    const int sc = src.getNumChannels();
+    if (sc == 0) return out;
+    const long long end = std::min<long long>(total, limit);
+    for (int c = 0; c < channels; ++c) {
+        const float* x = src.getReadPointer(sc == 1 ? 0 : std::min(c, sc - 1));
+        float* y = out.getWritePointer(c);
+        const long long i0 = std::max<long long>(0, at);
+        for (long long i = i0; i < end && i - at < src.getNumSamples(); ++i) y[i] = x[i - at];
+    }
+    return out;
+}
+
 } // namespace mashup_detail
 
 } // namespace autoremix::dsp::engines
 
 #include "NativeArrangements.h"
 #include "NativeTransitionRender.h"
+#include "NativeArrangementRender.h"
 
 namespace autoremix::dsp::engines {
 
@@ -161,6 +245,7 @@ mashup(const separators::NativeStems& a,
     }
     if (p.arrangement == "breakdown_to_drop") return mashup_breakdown_to_drop(a, b, sr, p);
     if (p.mode == "transition") return mashup_transition(a, b, sr, p);
+    if (arranged || (p.phrase_lock && p.analysis_a && p.analysis_b)) return mashup_arranged(a, b, sr, p);
 
     MashupResult result;
 

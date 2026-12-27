@@ -10,7 +10,7 @@ AGPL-3.0-or-later (JUCE 8 under AGPLv3). Build: CMake + Ninja.
 ## Architecture
 - plugin/include/dsp/ → header-only DSP, no UI:
   - separators: NativeAlgorithmicSeparator, NativeDemucsSeparator (+ OrtLoader, ModelDownloader)
-  - engines: NativeRemixEngines (C&S, slowed+reverb, DnB), NativeEffectChainEngine + NativeEffectOps (preset op chains), NativeStructuredRemixEngine, NativeMashupEngine (overlay or A→B transition: NativeTransitionRender over NativeTransitions)
+  - engines: NativeRemixEngines (C&S, slowed+reverb, DnB), NativeEffectChainEngine + NativeEffectOps (preset op chains), NativeStructuredRemixEngine (slots by label / cue anchors), NativeMashupEngine (overlay, A→B transition: NativeTransitionRender over NativeTransitions, arrangements: NativeArrangementRender over NativeArrangements)
   - analysis: NativeTrackAnalysis (TrackAnalysis result, stage 1 mix / stage 2 stems, JSON) over NativeAnalysis (tempo, beats, onsets), NativeRhythm (bar 1, meter, phrases), NativeHarmony (HPSS, tuning, key, wheel), NativeLoudness (R128), NativeTimbre (per-bar curves), NativeStructure (sections, labels, groups); NativeCompatibility (pair score + reasons, key shift, tempo ratio, roles, gain); NativeCueReader / NativeCueSidecar
   - support: TimePitchStretcher (RubberBand), NativeResample, NativeStemMix, NativeRandom, NativeSampleEngine/Library, NativePresetLoaders/Types
 - plugin/include/jobs/ → JobRunner (background jobs, cancel tokens) + NativeJobs (separate / remix / mashup jobs)

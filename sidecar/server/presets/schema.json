@@ -131,6 +131,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean", "default": false },
+        "chop_at_cues": { "type": "boolean", "default": false, "description": "A slot with length_bars 0 ends at the next cue (user or auto) after its start." },
         "arrangement": {
           "type": "array",
           "items": {
@@ -143,11 +144,11 @@
               },
               "length_bars": {
                 "type": "integer", "minimum": 0, "default": 0,
-                "description": "Slot length in bars. 0 = auto-detect from section boundaries."
+                "description": "Slot length in bars. 0 = the anchored section's length (label anchors), else automatic."
               },
               "anchor": {
                 "type": "string", "default": "first",
-                "description": "Source position in the song: first | second | last | energy_peak | bar:N"
+                "description": "Source position in the song: first | second | last | energy_peak | bar:N | a section label (intro | verse | build | drop | breakdown | outro), optionally :N for the N-th | cue:NAME. Labels and cues come from the track analysis; when not found they fall back to the older positions."
               },
               "loop": {
                 "type": "integer", "minimum": 1, "default": 1,
@@ -200,7 +201,7 @@
             "additionalProperties": false,
             "properties": {
               "path":      { "type": "string", "description": "Explicit WAV path; omit to auto-select by category." },
-              "placement": { "type": "string", "default": "pre_drop", "description": "pre_drop | drop | vocal_gap | end | bar:N | phrase:N" },
+              "placement": { "type": "string", "default": "pre_drop", "description": "pre_drop | drop | vocal_gap | end | bar:N | phrase:N | cue:NAME (drop and pre_drop use the labelled drop when the track is analysed)" },
               "category":  { "type": "string", "description": "riser | impact | loop | adlib | fx | one_shot" },
               "gain":      { "type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0 },
               "fade_ms":   { "type": "number", "minimum": 0.0, "default": 10.0 }

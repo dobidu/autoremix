@@ -19,6 +19,8 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <algorithm>
+#include <cctype>
+#include <iterator>
 #include <cmath>
 #include <numeric>
 #include <string>
@@ -435,9 +437,12 @@ struct Section {
  *               ≥ 1/s or energy score up ≥ 0.1 from its first half to its second
  *    breakdown  energy below the sections' median, percussion or low end not present
  *    verse      everything else
+ *  Then a verse or breakdown (not the first section) whose group has a later
+ *  drop becomes a drop at half its confidence (a quieter first chorus).
  *  Stage 2 (stem shares given): percussion = drums share, low end = bass share.
  *  Label confidence is the margin of the deciding rule, mapped to 0.1..1. */
-inline std::vector<Section> label_sections(const Segmentation& seg, int num_bars, const LabelInputs& in)
+inline std::vector<Section> label_sections(const Segmentation& seg, int num_bars, const LabelInputs& in,
+                                           bool first_chorus_rule = true)
 {
     using namespace structure_detail;
     const int n = (int) seg.starts.size();
@@ -499,10 +504,34 @@ inline std::vector<Section> label_sections(const Segmentation& seg, int num_bars
             s.label_confidence = 0.5f;
         }
     }
+    // A quieter first chorus (36-03): a verse or breakdown whose repetition
+    // group has a later drop counts as a drop, at half its confidence. The
+    // first section is never relabelled.
+    for (int i = 1; first_chorus_rule && i < n; ++i) {
+        auto& s = out[(size_t) i];
+        if (s.label != "verse" && s.label != "breakdown") continue;
+        for (int j = i + 1; j < n; ++j)
+            if (drop[(size_t) j] && out[(size_t) j].group == s.group) {
+                s.label = "drop";
+                s.label_confidence *= 0.5f;
+                break;
+            }
+    }
     return out;
 }
 
 // ── Structure anchors (plan 36-03, former 34-04) ────────────────────────────
+
+/** Index of the bar start nearest to `t`; -1 without bars. */
+inline int nearest_bar(const std::vector<double>& bar_times, double t)
+{
+    if (bar_times.empty()) return -1;
+    const auto it = std::lower_bound(bar_times.begin(), bar_times.end(), t);
+    if (it == bar_times.begin()) return 0;
+    if (it == bar_times.end()) return (int) bar_times.size() - 1;
+    const int i = (int) std::distance(bar_times.begin(), it);
+    return (t - bar_times[(size_t) i - 1] <= bar_times[(size_t) i] - t) ? i - 1 : i;
+}
 
 /** A resolved anchor: the start bar and, for a section, its length. */
 struct AnchorHit {
@@ -520,15 +549,53 @@ inline AnchorHit resolve_section_anchor(const std::string& anchor, const std::ve
                                         const std::vector<CuePoint>& user_cues,
                                         const std::vector<CuePoint>& auto_cues)
 {
-    (void) anchor; (void) secs; (void) bar_times; (void) user_cues; (void) auto_cues;
-    return {};
+    auto lower = [](std::string x) {
+        for (auto& ch : x) ch = (char) std::tolower((unsigned char) ch);
+        return x;
+    };
+    AnchorHit h;
+    if (anchor.rfind("cue:", 0) == 0) {
+        h.known_form = true;
+        const auto name = lower(anchor.substr(4));
+        for (const auto* list : { &user_cues, &auto_cues })
+            for (const auto& c : *list)
+                if (lower(c.name) == name) {
+                    h.bar = nearest_bar(bar_times, c.position_sec);
+                    return h;
+                }
+        return h;
+    }
+    static const char* kLabels[] = { "intro", "verse", "build", "drop", "breakdown", "outro" };
+    const auto colon = anchor.find(':');
+    const auto label = lower(anchor.substr(0, colon));
+    if (std::find_if(std::begin(kLabels), std::end(kLabels), [&](const char* l) { return label == l; })
+        == std::end(kLabels))
+        return h;
+    h.known_form = true;
+    int nth = 1;
+    if (colon != std::string::npos) {
+        try { nth = std::stoi(anchor.substr(colon + 1)); } catch (...) { return h; }
+        if (nth < 1) return h;
+    }
+    for (const auto& s : secs)
+        if (s.label == label && --nth == 0) {
+            if (s.start_bar < 0 || s.start_bar >= (int) bar_times.size()) return h;
+            h.bar = s.start_bar;
+            h.length_bars = std::max(0, s.end_bar - s.start_bar);
+            return h;
+        }
+    return h;
 }
 
 /** First bar after `after_bar` that holds a cue (user or auto); -1 = none. */
 inline int next_cue_bar(const std::vector<double>& bar_times, const std::vector<CuePoint>& cues, int after_bar)
 {
-    (void) bar_times; (void) cues; (void) after_bar;
-    return -1;
+    int best = -1;
+    for (const auto& c : cues) {
+        const int b = nearest_bar(bar_times, c.position_sec);
+        if (b > after_bar && (best < 0 || b < best)) best = b;
+    }
+    return best;
 }
 
 /** Group letter: 0 → "A". */

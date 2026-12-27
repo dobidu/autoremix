@@ -26,6 +26,7 @@
 #include "dsp/ModelDownloader.h"
 #include "session/StemCache.h"
 #include "session/AnalysisCache.h"
+#include "dsp/NativeCueSidecar.h"
 #include "dsp/NativeTrackAnalysis.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -510,6 +511,8 @@ run_mashup(juce::AudioFormatManager& fmt,
     // Arrangements (36-03) and phrase lock; user cues from the sources' sidecars.
     mp.arrangement     = params.arrangement;
     mp.phrase_lock     = params.phrase_lock;
+    if (!params.file_a.empty()) mp.cues_a = load_user_cues(juce::File(juce::String(params.file_a.string())));
+    if (!params.file_b.empty()) mp.cues_b = load_user_cues(juce::File(juce::String(params.file_b.string())));
     const bool arranged = !mp.arrangement.empty() && mp.arrangement != "none";
     if ((mp.mode == "transition" || arranged) && (!an_a || !an_b)) {
         result.error_message = "Analyse both tracks first";

@@ -201,8 +201,108 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
 inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, const separators::NativeStems& b,
                                              double sr, const MashupParams& p)
 {
-    (void) a; (void) b; (void) sr; (void) p;
-    return {};
+    namespace tr = transitions;
+    MashupResult result;
+    if (!p.analysis_a || !p.analysis_b || sr <= 0.0) return result;
+    const auto& ta = *p.analysis_a;
+    const auto& tb = *p.analysis_b;
+    const auto h = arrangements::breakdown_to_drop(ta, tb);
+    result.note = h.note;
+    if (h.bars <= 0) return result;
+    const auto t = mashup_detail::targets(p, ta, tb);
+
+    const auto& A = ta.structure.bar_times;
+    const auto& B = tb.structure.bar_times;
+    auto a_at = [&](int bar) {
+        const double s = bar < (int) A.size() ? A[(size_t) bar] : ta.duration_sec;
+        return (int) std::llround(s * t.stretch_a * sr);
+    };
+    const int ws = a_at(h.a_start_bar), we = a_at(h.a_end_bar);
+    const double bar_out = (double) (we - ws) / (double) h.bars;
+    const int beat = std::max(1, (int) std::llround(bar_out / std::max(1, ta.beats_per_bar)));
+    const double b_drop = h.b_drop_bar < (int) B.size() ? B[(size_t) h.b_drop_bar] : 0.0;
+    const long long skip = std::llround(b_drop * t.stretch_b * sr);   // B's samples before its drop
+    const long long b_place = (long long) we - skip;                   // where B's sample 0 would sit
+
+    std::vector<std::pair<std::string, juce::AudioBuffer<float>>> sa, sb;
+    int channels = 1, b_len = 0;
+    for (const char* name_c : kMashupStemNames) {
+        const std::string name = name_c;
+        const auto& src_a = mashup_detail::get_stem(a, name);
+        const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
+        if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
+            auto x = mashup_detail::align(src_a, sr, t.stretch_a, t.delta_a);
+            x.applyGain(gain_a);
+            channels = std::max(channels, x.getNumChannels());
+            sa.push_back({ name, std::move(x) });
+        }
+        const auto& src_b = mashup_detail::get_stem(b, name);
+        const float gain_b = mashup_detail::lookup_gain(p.stem_gains_b, name);
+        if (gain_b > 0.0f && src_b.getNumSamples() > 0) {
+            auto x = mashup_detail::prepare_b(src_b, sr, p, t, gain_b);
+            channels = std::max(channels, x.getNumChannels());
+            b_len = std::max(b_len, x.getNumSamples());
+            sb.push_back({ name, std::move(x) });
+        }
+    }
+    const int total = we + (int) std::max<long long>(0, (long long) b_len - skip);
+    if (total <= 0 || (sa.empty() && sb.empty())) return result;
+
+    juce::AudioBuffer<float> mixed(channels, total);
+    mixed.clear();
+    const int lo_len = std::min(we - ws, (int) std::llround(2.0 * bar_out));
+    for (auto& [name, buf] : sa) {
+        auto x = mashup_detail::place(buf, channels, total, 0, we);
+        tr::filter_sweep(x, sr, we - lo_len, lo_len, true, 20.0, 1000.0);   // low end out
+        tr::echo_out(x, sr, we - beat, we, beat);                          // tail into B's drop
+        for (int c = 0; c < channels; ++c) mixed.addFrom(c, 0, x, c, 0, total);
+    }
+    const int ramp = std::max(1, (int) (0.005 * sr));
+    for (auto& [name, buf] : sb) {
+        auto x = mashup_detail::place(buf, channels, total, b_place);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < ramp && we + i < total; ++i)
+                x.getWritePointer(c)[we + i] *= (float) i / (float) ramp;   // no click on the entry
+        for (int c = 0; c < channels; ++c) mixed.addFrom(c, 0, x, c, 0, total);
+    }
+
+    // Riser into B's drop (up to 4 bars), 12 dB under the mix there.
+    const int rlen = std::min(we, (int) std::llround(bar_out * std::min(4, h.bars)));
+    if (rlen > 0) {
+        const int rs = we - rlen;
+        const auto r = tr::riser_impact(rlen, (int) std::llround(bar_out), sr, 0x5eedu, channels);
+        double pm = 0.0, pr = 0.0;
+        for (int i = 0; i < rlen; ++i) {
+            pm += (double) mixed.getSample(0, rs + i) * mixed.getSample(0, rs + i);
+            pr += (double) r.getSample(0, i) * r.getSample(0, i);
+        }
+        const float g = pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
+                mixed.addSample(c, rs + i, g * r.getSample(c, i));
+    }
+
+    mashup_detail::finish(mixed, sr, p);
+
+    const int final_len = mixed.getNumSamples();
+    result.buffer               = std::move(mixed);
+    result.target_bpm           = t.target_bpm;
+    result.target_key           = t.target_key;
+    result.length_sec           = (double) final_len / sr;
+    result.source_bpm_a         = t.bpm_a;
+    result.source_bpm_b         = t.bpm_b;
+    result.source_key_a         = t.key_a;
+    result.source_key_b         = t.key_b;
+    result.stretch_factor_a     = t.stretch_a;
+    result.stretch_factor_b     = t.stretch_b;
+    result.semitone_shift_a     = t.delta_a;
+    result.semitone_shift_b     = t.delta_b;
+    result.tempo_ratio_b        = t.ratio_b;
+    result.gain_db_b            = t.gain_db_b;
+    result.transition_start_sec = (double) ws / sr;
+    result.transition_bars      = h.bars;
+    result.b_offset_sec         = (double) b_place / sr;
+    return result;
 }
 
 } // namespace autoremix::dsp::engines

@@ -42,14 +42,19 @@ Scratch tools (not run by ctest):
 ./build-release/tests/scratch/section_overlay out_dir song.flac [htdemucs.onnx]
 # Tempo, confidence, onset skew and active-frame share per file of a list.
 ./build-release/tests/scratch/section_overlay --tempo list.tsv
+# Stage-1 section labels of the first N files (default 25) with and without the
+# quieter-first-chorus rule, and the sections it changes.
+./build-release/tests/scratch/section_overlay --labels list.tsv [N]
 # Compatibility of track pairs: score, the five terms with their reasons, key shift,
 # tempo ratio, roles and gain for B. list.tsv: "<A path>\t<B path>" per line; stage-1
 # analyses are cached as JSON in out_dir.
 ./build-release/tests/scratch/pair_report out_dir list.tsv
 # A->B transitions on real music: one WAV per transition type (+ crossfade with a riser)
 # in out_dir; Demucs stems cached in out_dir/<name>_stems/ (algorithmic split without a
-# model); --auto switches on the auto tempo ratio, key shift and gain.
-./build-release/tests/scratch/transition_render out_dir a.flac b.flac [htdemucs.onnx] [--auto]
+# model); --auto switches on the auto tempo ratio, key shift and gain. --arr writes the
+# arrangements instead (phrase lock, drum swap, vocal over instrumental both ways,
+# half-time, breakdown-to-drop); a template that does not fit reports why.
+./build-release/tests/scratch/transition_render out_dir a.flac b.flac [htdemucs.onnx] [--auto] [--arr]
 ```
 
 ## 2. Release bundle check

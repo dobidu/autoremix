@@ -132,15 +132,42 @@ plan_arrangement(const presets::StructureConfig& cfg, const analysis::SongStruct
                  const std::vector<analysis::Section>& sections = {},
                  const std::vector<analysis::CuePoint>& user_cues = {})
 {
-    (void) sections; (void) user_cues;
     std::vector<SlotPlan> plan;
+    std::vector<analysis::CuePoint> all_cues = song.cue_points;
+    all_cues.insert(all_cues.end(), user_cues.begin(), user_cues.end());
     for (const auto& slot : cfg.arrangement) {
         SlotPlan sp;
-        sp.start_bar   = detail_structured::resolve_anchor(slot.source_anchor, song, 0);
-        sp.length_bars = slot.length_bars > 0
-            ? slot.length_bars
-            : std::max(4, song.num_bars / (int) cfg.arrangement.size());
+        const int auto_len = std::max(4, song.num_bars / (int) cfg.arrangement.size());
+        const int want_len = slot.length_bars > 0 ? slot.length_bars : auto_len;
+        const auto hit = analysis::resolve_section_anchor(slot.source_anchor, sections, song.bar_times,
+                                                          user_cues, song.cue_points);
         sp.anchor = slot.source_anchor;
+        if (!hit.known_form) {
+            sp.start_bar   = detail_structured::resolve_anchor(slot.source_anchor, song, 0);
+            sp.length_bars = want_len;
+        } else if (hit.bar >= 0) {
+            sp.start_bar   = hit.bar;
+            sp.length_bars = slot.length_bars > 0 ? slot.length_bars
+                           : hit.length_bars > 0 ? hit.length_bars : auto_len;
+        } else {
+            // Not found: the older heuristics (34-04 AC-2 for cues).
+            const auto& a = slot.source_anchor;
+            const auto label = a.substr(0, a.find(':'));
+            const int peak = detail_structured::resolve_anchor("energy_peak", song, 0);
+            if (label == "verse")       sp.start_bar = detail_structured::resolve_anchor("second", song, 0);
+            else if (label == "intro")  sp.start_bar = 0;
+            else if (label == "outro")  sp.start_bar = std::max(0, song.num_bars - want_len);
+            else if (label == "build" || label == "breakdown") sp.start_bar = std::max(0, peak - 1 - want_len);
+            else                        sp.start_bar = peak;   // drop, cue:NAME
+            sp.length_bars = want_len;
+            sp.anchor += " (not found, fallback)";
+            juce::Logger::writeToLog("[StructuredRemix] anchor not found, fallback: " + juce::String(a)
+                                     + " -> bar " + juce::String(sp.start_bar));
+        }
+        if (cfg.chop_at_cues && slot.length_bars <= 0) {
+            const int next = analysis::next_cue_bar(song.bar_times, all_cues, sp.start_bar);
+            if (next > sp.start_bar) sp.length_bars = next - sp.start_bar;
+        }
         plan.push_back(sp);
     }
     return plan;
@@ -158,7 +185,7 @@ structured_remix(const separators::NativeStems& stems, double sr,
                  const analysis::TrackAnalysis* track = nullptr,
                  const std::vector<analysis::CuePoint>& user_cues = {})
 {
-    (void) track; (void) user_cues;
+
     // Fallback when structure is disabled or arrangement is empty
     if (!preset.structure.enabled || preset.structure.arrangement.empty())
         return chopped_and_screwed(stems, sr, p);
@@ -168,8 +195,11 @@ structured_remix(const separators::NativeStems& stems, double sr,
     if (mix.getNumSamples() == 0)
         return chopped_and_screwed(stems, sr, p);
 
-    // 2. Structural analysis
-    const auto song = analysis::analyze_structure(mix, sr);
+    // 2. Structural analysis: the cached analysis of the source when given
+    //    (36-03: bars, labelled sections, cues), else the structure pass.
+    const auto song = track ? track->structure : analysis::analyze_structure(mix, sr);
+    static const std::vector<analysis::Section> kNoSections;
+    const auto& sections = track ? track->sections : kNoSections;
     juce::Logger::writeToLog(
         "[StructuredRemix] bpm=" + juce::String(song.bpm, 1)
         + " bars=" + juce::String(song.num_bars)
@@ -182,7 +212,7 @@ structured_remix(const separators::NativeStems& stems, double sr,
     juce::AudioBuffer<float> output(mix.getNumChannels(), 0);
     samples::ArrangementMap arrangement;   // source → output times (R-27)
 
-    const auto plan = plan_arrangement(preset.structure, song);
+    const auto plan = plan_arrangement(preset.structure, song, sections, user_cues);
     for (size_t si = 0; si < plan.size(); ++si) {
         const auto& slot = preset.structure.arrangement[si];
         const int start_bar   = plan[si].start_bar;
@@ -243,7 +273,7 @@ structured_remix(const separators::NativeStems& stems, double sr,
 
             // Placements live on the output timeline, not the source (R-27).
             const double pos = samples::resolve_output_placement(
-                spec.placement, song, arrangement, *entry);
+                spec.placement, song, arrangement, *entry, &sections, &user_cues);
             juce::Logger::writeToLog("[SampleEngine] " + juce::String(spec.placement)
                 + " -> " + juce::String(pos, 2) + " s of "
                 + juce::String(arrangement.out_duration, 2) + " s");

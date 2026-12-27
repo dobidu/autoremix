@@ -1,10 +1,14 @@
 // A→B transition renders on real music (plan 36-02). Not a test.
-//   transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto]
+//   transition_render <out_dir> <A> <B> [<htdemucs.onnx>] [--auto] [--arr]
 //       Analyses both files (stage 1; stage 2 with Demucs stems, cached in
 //       <out_dir>/<name>_stems/; without a model the algorithmic split is used),
 //       then writes one WAV per transition type, plus crossfade with a riser:
 //       <out_dir>/<A>_to_<B>_<type>.wav. --auto switches on the 36-01 auto tempo
 //       ratio, key shift and gain. Prints the window, stretch, shift and gain.
+//       --arr (plan 36-03) writes the arrangements instead: overlay with phrase
+//       lock, drum swap, vocal over instrumental (both directions), half-time
+//       and breakdown-to-drop; an empty render with a note (tempos too far
+//       apart, no breakdown) is reported, not counted as a problem.
 
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
@@ -103,9 +107,10 @@ int main(int argc, char** argv)
     const auto out_dir = cwd.getChildFile(juce::String::fromUTF8(argv[1]));
     out_dir.createDirectory();
     juce::String model;
-    bool automatic = false;
+    bool automatic = false, arrangements = false;
     for (int i = 4; i < argc; ++i) {
         if (std::string(argv[i]) == "--auto") automatic = true;
+        else if (std::string(argv[i]) == "--arr") arrangements = true;
         else model = cwd.getChildFile(juce::String::fromUTF8(argv[i])).getFullPathName();
     }
 
@@ -117,7 +122,47 @@ int main(int argc, char** argv)
     std::printf("B %s: %.1f BPM, %s, %zu bars, %zu sections\n", b.name.toRawUTF8(), b.analysis.tempo_bpm,
                 b.analysis.key.c_str(), b.analysis.structure.bar_times.size(), b.analysis.sections.size());
 
+    auto labels = [](const an::TrackAnalysis& t) {
+        std::string out;
+        for (const auto& s : t.sections) out += s.label + "@" + std::to_string(s.start_bar) + " ";
+        return out;
+    };
+    std::printf("  A sections: %s\n  B sections: %s\n", labels(a.analysis).c_str(), labels(b.analysis).c_str());
+
     int bad = 0;
+    if (arrangements) {
+        struct Arr { const char* name; bool swap; };
+        for (const auto& v : { Arr{ "none", false }, Arr{ "drum_swap", false }, Arr{ "vocal_over_instrumental", false },
+                               Arr{ "vocal_over_instrumental", true }, Arr{ "half_time", false },
+                               Arr{ "breakdown_to_drop", false } }) {
+            const Track& x = v.swap ? b : a;
+            const Track& y = v.swap ? a : b;
+            eng::MashupParams p;
+            p.arrangement = v.name;
+            p.phrase_lock = true;
+            p.analysis_a = &x.analysis;
+            p.analysis_b = &y.analysis;
+            p.auto_tempo_ratio = p.auto_key_shift = p.auto_gain_match = automatic;
+            const auto r = eng::mashup(x.stems, y.stems, kSr, p);
+            const juce::String tag = juce::String(std::string(v.name) == "none" ? "phrase_lock" : v.name)
+                                   + (v.swap ? "_BA" : "");
+            if (r.buffer.getNumSamples() == 0) {
+                std::printf("  %-26s empty: %s\n", tag.toRawUTF8(), r.note.empty() ? "(no note)" : r.note.c_str());
+                if (r.note.empty()) ++bad;
+                continue;
+            }
+            const double pk = peak(r.buffer);
+            const bool ok = std::isfinite(pk);
+            bad += ok ? 0 : 1;
+            write(out_dir.getChildFile(x.name + "_x_" + y.name + "_" + tag + ".wav"), r.buffer);
+            std::printf("  %-26s length %.1f s (A %.1f s), B offset %.2f s, stretch %.3f (ratio %.2f), shift %+d, window %d bars at %.1f s, peak %.2f, %s%s\n",
+                        tag.toRawUTF8(), r.length_sec, x.analysis.duration_sec, r.b_offset_sec, r.stretch_factor_b,
+                        r.tempo_ratio_b, r.semitone_shift_b, r.transition_bars, r.transition_start_sec, pk,
+                        r.note.c_str(), ok ? "" : " NOT FINITE");
+        }
+        std::printf("%d problems\n", bad);
+        return bad == 0 ? 0 : 1;
+    }
     struct Variant { const char* type; bool riser; };
     for (const auto& v : { Variant{ "crossfade", false }, Variant{ "crossfade", true }, Variant{ "bass_swap", false },
                            Variant{ "echo_out", false }, Variant{ "vocal_echo_out", false }, Variant{ "filter_sweep", false } }) {

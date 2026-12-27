@@ -1,5 +1,7 @@
 // Section check on real music (plan 35-04). Not a test.
 //   section_overlay --tempo <list.tsv>          tempo, confidence and onset skew per file
+//   section_overlay --labels <list.tsv> [N]     stage-1 labels of the first N files (default 25)
+//       with and without the quieter-first-chorus rule (36-03), and the sections it changes
 //   section_overlay <out_dir> <file> [<htdemucs.onnx>]
 //       analyses the file (stage 1; stage 2 with Demucs stems, cached in <out_dir>/<name>_stems/),
 //       writes <out_dir>/<name>_sections.wav (track + a marker at each section start, pitched
@@ -11,6 +13,7 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <string>
@@ -89,8 +92,41 @@ int main(int argc, char** argv)
         }
         return 0;
     }
+    if (argc >= 3 && std::string(argv[1]) == "--labels") {
+        std::ifstream in(argv[2]);
+        const int limit = argc >= 4 ? std::atoi(argv[3]) : 25;
+        std::string line;
+        int files = 0, sections = 0, changed = 0, tracks_changed = 0;
+        while (files < limit && std::getline(in, line)) {
+            const auto path = line.substr(0, line.find('\t'));
+            const auto audio = load(fmt, juce::File(path), 1e9);
+            if (audio.getNumSamples() < (int) (20 * kSr)) continue;
+            const auto a = an::analyze_mix(audio, kSr);
+            const auto before = an::label_sections(an::segmentation_of(a.structure), a.structure.num_bars,
+                                                   an::label_inputs_of(a), false);
+            std::string row_b, row_a, diff;
+            int c = 0;
+            for (size_t i = 0; i < a.sections.size() && i < before.size(); ++i) {
+                row_b += before[i].label.substr(0, 2) + an::group_name(before[i].group) + " ";
+                row_a += a.sections[i].label.substr(0, 2) + an::group_name(a.sections[i].group) + " ";
+                if (before[i].label != a.sections[i].label) {
+                    ++c;
+                    diff += " " + std::to_string(a.sections[i].start_bar) + ":" + before[i].label + "->" + a.sections[i].label;
+                }
+            }
+            ++files;
+            sections += (int) a.sections.size();
+            changed += c;
+            tracks_changed += c > 0 ? 1 : 0;
+            std::printf("%s\n  before %s\n  after  %s\n  changed %d%s\n", juce::File(path).getFileName().toRawUTF8(),
+                        row_b.c_str(), row_a.c_str(), c, diff.c_str());
+            std::fflush(stdout);
+        }
+        std::printf("%d files, %d sections, %d relabelled, %d files changed\n", files, sections, changed, tracks_changed);
+        return 0;
+    }
     if (argc < 3) {
-        std::fprintf(stderr, "usage: section_overlay --tempo <list.tsv> | <out_dir> <file> [<htdemucs.onnx>]\n");
+        std::fprintf(stderr, "usage: section_overlay --tempo <list.tsv> | --labels <list.tsv> [N] | <out_dir> <file> [<htdemucs.onnx>]\n");
         return 2;
     }
 

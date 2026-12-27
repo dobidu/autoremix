@@ -207,7 +207,7 @@ TEST_CASE("SG-02: same chords beat a fifth and a fifth beats a tritone", "[compa
     CHECK(ra->chroma == c120.chroma);
     CHECK(std::abs(cp::compatibility(*ra, *rb).score - fifth) < 1e-9);
     // Version 4 entries (no chroma) are computed again.
-    CHECK(an::kAnalysisVersion == 5);
+    CHECK(an::kAnalysisVersion >= 5);
     auto v4 = an::to_json(c120);
     v4["analysis_version"] = 4;
     CHECK_FALSE(an::from_json(v4).has_value());

@@ -28,7 +28,7 @@ namespace autoremix::dsp::analysis {
 
 /** Bump when the analysis changes: cached results of another version are
  *  ignored and computed again. */
-inline constexpr int kAnalysisVersion = 5;   // 2: rhythm (35-02), 3: harmony + timbre (35-03), 4: sections (35-04), 5: chroma (36-01)
+inline constexpr int kAnalysisVersion = 6;   // 2: rhythm (35-02), 3: harmony + timbre (35-03), 4: sections (35-04), 5: chroma (36-01), 6: quieter first chorus = drop (36-03)
 
 /** The chroma as stored: empty when nothing was measured. */
 inline std::vector<float> stored_chroma(const std::array<float, 12>& c)

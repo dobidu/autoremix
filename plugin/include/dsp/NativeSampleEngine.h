@@ -51,7 +51,21 @@ resolve_placement(const std::string& anchor,
                   const std::vector<analysis::Section>* sections = nullptr,
                   const std::vector<analysis::CuePoint>* user_cues = nullptr)
 {
-    (void) sections; (void) user_cues;
+    // Cues and the labelled drop (36-03) when the analysis' sections are given.
+    if (anchor.rfind("cue:", 0) == 0) {
+        static const std::vector<analysis::Section> kNone;
+        static const std::vector<analysis::CuePoint> kNoCues;
+        const auto h = analysis::resolve_section_anchor(anchor, sections ? *sections : kNone, song.bar_times,
+                                                        user_cues ? *user_cues : kNoCues, song.cue_points);
+        if (h.bar >= 0) return song.bar_time_at(h.bar);
+        juce::Logger::writeToLog("[SampleEngine] cue not found, fallback to the drop: " + juce::String(anchor));
+        return resolve_placement("drop", song, entry);
+    }
+    if (sections && (anchor == "drop" || anchor == "pre_drop")) {
+        for (const auto& s : *sections)
+            if (s.label == "drop")
+                return song.bar_time_at(anchor == "drop" ? s.start_bar : std::max(0, s.start_bar - 2));
+    }
     if (anchor == "pre_drop") {
         if (song.energy_peaks.empty()) return 0.0;
         const int bar = std::max(0, song.energy_peaks[0] - 2);
@@ -154,7 +168,6 @@ resolve_output_placement(const std::string& anchor,
                          const std::vector<analysis::Section>* sections = nullptr,
                          const std::vector<analysis::CuePoint>* user_cues = nullptr)
 {
-    (void) sections; (void) user_cues;
     auto output_bar = [&](long n) {
         if (n < 0 || n >= (long) map.out_bar_times.size()) return -1.0;
         return map.out_bar_times[(size_t) n];
@@ -174,7 +187,9 @@ resolve_output_placement(const std::string& anchor,
     }
     if (anchor == "pre_drop" || anchor == "drop" || anchor == "energy_peak"
         || anchor == "vocal_gap")
-        return map_to_output(map, resolve_placement(anchor, song, entry));
+        return map_to_output(map, resolve_placement(anchor, song, entry, sections, user_cues));
+    if (anchor.rfind("cue:", 0) == 0)
+        return map_to_output(map, resolve_placement(anchor, song, entry, sections, user_cues));
     return 0.0;
 }
 

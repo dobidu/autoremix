@@ -232,8 +232,10 @@ TEST_CASE("AR-01: B's drums play under A's drop and A's elsewhere", "[arrangemen
     CHECK(band_db(r.buffer, 1000.0, 33 * bar, 47 * bar) >= band_db(r.buffer, 3000.0, 33 * bar, 47 * bar) + 20.0);
     // B's other stems stay out; A's other stays in.
     CHECK(band_db(r.buffer, 660.0, 0.0, 48 * bar) <= band_db(r.buffer, 440.0, 0.0, 48 * bar) - 30.0);
-    // No click at the switches.
-    const double own = max_step(r.buffer, 0, 1, (int) (14 * bar * kSr));
+    // No click at the switches: no step above the larger of A's and B's own
+    // (B's 3 kHz bursts step further per sample than A's 1 kHz ones).
+    const double own = std::max(max_step(r.buffer, 0, 1, (int) (14 * bar * kSr)),
+                                max_step(r.buffer, 0, (int) (18 * bar * kSr), (int) (30 * bar * kSr)));
     for (double sw : { 16 * bar, 32 * bar })
         CHECK(max_step(r.buffer, 0, (int) ((sw - 1.0) * kSr), (int) ((sw + 1.0) * kSr)) <= own + 0.05);
 }

@@ -100,6 +100,20 @@ public:
         save_btn_.onClick = [this] { saveOutput(); };
         save_btn_.setVisible(false);
 
+        // Stem export (plan 37-02): a folder with the mix and every stem.
+        addChildComponent(export_btn_);
+        export_btn_.setButtonText(exportIdleText());
+        export_btn_.setComponentID("export_stems");
+        export_btn_.setTooltip("Export the mix and every stem as WAV files of the same length, "
+                               "ready to line up at zero in a DAW");
+        export_btn_.onClick = [this] { exportStems(); };
+        addChildComponent(post_fx_tgl_);
+        post_fx_tgl_.setButtonText("post-FX");
+        post_fx_tgl_.setComponentID("export_post_fx");
+        post_fx_tgl_.setTooltip("On: each stem as it sounds in the render, plus an fx file for added sounds "
+                                "(the stems add up to the mix). Off: the separated stems as they are.");
+        post_fx_tgl_.setToggleState(true, juce::dontSendNotification);
+
         // Format of the written file (plan 37-01), next to Save.
         addChildComponent(format_lbl_);
         format_lbl_.setComponentID("export_format_label");
@@ -152,6 +166,7 @@ public:
         out_thumb_.removeChangeListener(this);
         stopTimer();
         if (cancel_token_) cancel_token_->store(true);
+        if (export_token_) export_token_->store(true);
     }
 
     void onEnter() override
@@ -192,6 +207,7 @@ public:
     {
         stopTimer();
         if (cancel_token_) cancel_token_->store(true);
+        if (export_token_) export_token_->store(true);
         if (ctx_.stop_preview) ctx_.stop_preview();
     }
 
@@ -378,7 +394,7 @@ public:
                 bool mashup = ctx_.render_is_mashup;
                 new_file_btn_ .setBounds(actionBar.removeFromLeft(100));
                 actionBar.removeFromLeft(8);
-                int playW = mashup ? 100 : 120;
+                int playW = mashup ? 90 : 120;
                 original_btn_ .setBounds(actionBar.removeFromLeft(playW));
                 actionBar.removeFromLeft(6);
                 if (mashup) {
@@ -389,7 +405,11 @@ public:
                 actionBar.removeFromLeft(6);
                 save_btn_     .setBounds(actionBar.removeFromLeft(80));
                 actionBar.removeFromLeft(6);
-                format_lbl_   .setBounds(actionBar.removeFromLeft(120));
+                format_lbl_   .setBounds(actionBar.removeFromLeft(90));
+                actionBar.removeFromLeft(6);
+                export_btn_   .setBounds(actionBar.removeFromLeft(120));
+                actionBar.removeFromLeft(4);
+                post_fx_tgl_  .setBounds(actionBar.removeFromLeft(72));
                 if (mashup)
                     new_mashup_btn_.setBounds(actionBar.removeFromRight(140));
                 else
@@ -440,6 +460,8 @@ private:
         save_btn_      .setVisible(done);
         format_lbl_    .setVisible(done);
         if (done) format_lbl_.setText(writtenFormatText(), juce::dontSendNotification);
+        export_btn_    .setVisible(done);
+        post_fx_tgl_   .setVisible(done);
         new_remix_btn_ .setVisible(done && !mashup);
         new_mashup_btn_.setVisible(done && mashup);
 
@@ -476,12 +498,13 @@ private:
             return render(stems, params, outputPath, token);
         };
         // Message thread, only while this screen is alive.
-        auto done = [this, outputPath](autoremix::ProcessResult result, bool cancelled) {
+        auto done = [this, outputPath, params](autoremix::ProcessResult result, bool cancelled) {
             if (cancelled) return;
             stopTimer();
             if (result.success) {
                 ctx_.output_path = juce::String(outputPath.string());
                 ctx_.render_is_mashup = false;
+                ctx_.shown_remix_params = params;   // the stem export renders with these (37-02)
                 if (ctx_.session_changed) ctx_.session_changed();
                 if (ctx_.set_status) ctx_.set_status("Remix ready");
                 out_thumb_.setSource(new juce::FileInputSource(juce::File(ctx_.output_path)));
@@ -620,6 +643,61 @@ private:
             });
     }
 
+    juce::String exportIdleText() const { return "Export stems..."; }
+
+    /** Export stems (37-02): pick a folder, run the job; the button cancels it. */
+    void exportStems()
+    {
+        if (export_token_) {   // running: the button is "Cancel export"
+            export_token_->store(true);
+            return;
+        }
+        if (!ctx_.export_stems) return;
+        chooser_ = std::make_unique<juce::FileChooser>(
+            "Export stems into folder...",
+            juce::File::getSpecialLocation(juce::File::userMusicDirectory));
+        chooser_->launchAsync(
+            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [this](const juce::FileChooser& fc) {
+                const auto dest = fc.getResult();
+                if (dest.getFullPathName().isEmpty()) return;
+                startExport(dest);
+            });
+    }
+
+    void startExport(const juce::File& dest)
+    {
+        export_btn_.setButtonText("Cancel export");
+        post_fx_tgl_.setEnabled(false);
+        if (ctx_.set_status) ctx_.set_status("Exporting stems...");
+        auto progress = autoremix::jobs::guarded<int, int>(alive_, [this](int done, int total) {
+            if (export_token_ && ctx_.set_status)
+                ctx_.set_status("Exporting stems: step " + juce::String(done) + " of " + juce::String(total));
+        });
+        auto done = autoremix::jobs::guarded<autoremix::StemExportResult>(
+            alive_, [this](autoremix::StemExportResult r) { exportFinished(std::move(r)); });
+        export_token_ = ctx_.export_stems(dest, post_fx_tgl_.getToggleState(), std::move(progress), std::move(done));
+        if (!export_token_) exportFinished({});
+    }
+
+    void exportFinished(autoremix::StemExportResult r)
+    {
+        export_token_.reset();
+        export_btn_.setButtonText(exportIdleText());
+        post_fx_tgl_.setEnabled(true);
+        if (!ctx_.set_status) return;
+        if (r.success) {
+            ctx_.set_status("Stems exported: " + r.folder.getFileName()
+                            + (r.note.empty() ? juce::String() : ". " + juce::String(r.note)));
+            r.folder.revealToUser();
+        } else if (r.error_message == "cancelled") {
+            ctx_.set_status("Stem export cancelled");
+        } else {
+            ctx_.set_status("Stem export failed: "
+                            + juce::String(r.error_message.empty() ? "unknown error" : r.error_message));
+        }
+    }
+
     void resetAndGoEmpty()
     {
         if (ctx_.stop_preview) ctx_.stop_preview();
@@ -637,6 +715,7 @@ private:
     double      preview_position_    = 0.0;
     bool        was_preview_playing_ = false;
     autoremix::jobs::CancelToken       cancel_token_;
+    autoremix::jobs::CancelToken       export_token_;   // set while a stem export runs
     autoremix::jobs::Lifetime          alive_ = autoremix::jobs::make_lifetime();
     RenderFn                           render_fn_;
 
@@ -660,6 +739,8 @@ private:
     juce::TextButton track_b_btn_;
     juce::TextButton save_btn_;
     juce::Label      format_lbl_;
+    juce::TextButton   export_btn_;
+    juce::ToggleButton post_fx_tgl_;
     juce::TextButton new_remix_btn_;
     juce::TextButton new_mashup_btn_;
     juce::TextButton new_file_btn_;

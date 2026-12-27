@@ -151,6 +151,49 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
 
     ctx_.start_mashup_flow = [this] { startMashupFlow(); };
 
+    // Stem export of the shown render (37-02, EX-01). Inputs are snapshotted
+    // here on the message thread; the job owns copies only (R-38).
+    ctx_.export_stems = [this](juce::File dest, bool post_fx, std::function<void(int, int)> progress,
+                               std::function<void(autoremix::StemExportResult)> on_done) -> autoremix::jobs::CancelToken {
+        const bool mashup = ctx_.render_is_mashup;
+        if ((mashup && !ctx_.shown_mashup_params) || (!mashup && !ctx_.shown_remix_params)) {
+            autoremix::StemExportResult r;
+            r.error_message = "render again to export its stems";
+            if (on_done) on_done(std::move(r));
+            return {};
+        }
+        const auto base = juce::File(ctx_.output_path).getFileNameWithoutExtension();
+        // Worker → message thread, only while the editor lives.
+        auto report = [alive = alive_, progress = std::move(progress)](int d, int t) {
+            if (progress) autoremix::jobs::post_guarded(alive, [progress, d, t] { progress(d, t); });
+        };
+        auto done = [on_done = std::move(on_done)](autoremix::StemExportResult r, bool cancelled) {
+            // A cancel that came after the folder was written changes nothing.
+            if (cancelled && !r.success) r.error_message = "cancelled";
+            if (on_done) on_done(std::move(r));
+        };
+        std::function<autoremix::StemExportResult(const autoremix::jobs::CancelToken&)> work;
+        if (mashup) {
+            work = [fmt = &audioProcessor.getFormatManager(), a = ctx_.stems, b = ctx_.stems_b,
+                    params = *ctx_.shown_mashup_params, dest, base, post_fx, report]
+                   (const autoremix::jobs::CancelToken& token) {
+                return autoremix::jobs::export_mashup_stems(*fmt, a, b, params, dest, base, post_fx, token,
+                                                            autoremix::session::AnalysisCache(), report);
+            };
+        } else {
+            work = [fmt = &audioProcessor.getFormatManager(), presets = native_remix_presets_,
+                    cues = user_cues(ctx_.cue_points), stems = ctx_.stems,
+                    params = *ctx_.shown_remix_params, dest, base, post_fx, report]
+                   (const autoremix::jobs::CancelToken& token) {
+                return autoremix::jobs::export_remix_stems(*fmt, presets, stems, params, dest, base, post_fx, token,
+                                                           autoremix::session::AnalysisCache(), cues, report);
+            };
+        }
+        auto token = ctx_.jobs->submit<autoremix::StemExportResult>(alive_, std::move(work), std::move(done));
+        trackJob(token);
+        return token;
+    };
+
     // ── Native registries (synchronous; presets are embedded BinaryData) ─────
     {
         auto native_mashup = autoremix::dsp::presets::load_mashup_presets();

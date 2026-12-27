@@ -191,6 +191,17 @@ Every render (remix, mashup, preview) ends the same way:
     B's sections (`B drop` and so on).
   - **Previews:** the markers inside the preview window.
 
+**Export stems...** (next to **Save**) writes a folder `<name> stems` with the mix and one WAV per
+stem, all the same length and format, so they line up at zero in a DAW. Remixes give vocals,
+drums, bass and other; mashups give track A's four stems and track B's four. The export runs in the
+background; click the button again to cancel it, and nothing is left behind.
+
+- **post-FX on** (the default): each stem as it sounds in the render, plus an `fx` file for the
+  sounds the render adds itself (samples, the transition riser, vinyl crackle). The files add up
+  to the mix. Each stem render takes the mix render's decisions (tempo, beats, gates, random seeds,
+  loudness and the peak trim), and engines that stretch or shift pitch do it per stem.
+- **post-FX off**: the separated stems as they are, next to the mix.
+
 ![Remix done, remix playing](docs/screenshots/07_render_done.png)
 
 ### 6. Mashup two tracks

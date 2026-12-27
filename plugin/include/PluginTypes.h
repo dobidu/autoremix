@@ -3,6 +3,7 @@
 #include <string>
 #include <filesystem>
 #include <unordered_map>
+#include <vector>
 
 namespace autoremix {
 
@@ -121,6 +122,15 @@ struct MashupResult {
     float       length_sec = 0.0f;
     std::string note;                   // engine note (fallbacks, swapped tracks)
     float       preview_start_sec = 0.0f;   // where a preview starts in the full render
+};
+
+// --- Stem export bundle (37-02, EX-01) ---
+struct StemExportResult {
+    bool                    success = false;
+    std::string             error_message;
+    std::string             note;       // stems over full scale, tape mismatches
+    juce::File              folder;     // "<name> stems"
+    std::vector<juce::File> files;      // mix first, then the stems, then fx
 };
 
 // --- Preset metadata ---

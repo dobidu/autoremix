@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 #include "PluginTypes.h"
@@ -116,6 +117,18 @@ struct ScreenContext {
     // Invoked by ScreenStemsReady to open the track-B file picker and
     // run the analyze+separate pipeline for the second track.
     std::function<void()> start_mashup_flow;
+
+    // ── Stem export (37-02, EX-01) ────────────────────────────────────────────
+    // Parameters of the render the Render screen shows: the export renders the
+    // stems with these, not with values changed after the render.
+    std::optional<autoremix::RemixParams>  shown_remix_params;
+    std::optional<autoremix::MashupParams> shown_mashup_params;
+    // Starts the export of the shown render into `dest` as a job. progress
+    // (done, total) and done run on the message thread; done is not guarded
+    // (the caller guards its own lifetime). Returns the job's cancel token.
+    std::function<autoremix::jobs::CancelToken(juce::File dest, bool post_fx,
+                                               std::function<void(int, int)> progress,
+                                               std::function<void(autoremix::StemExportResult)> done)> export_stems;
 
     // Background job runner (owned by the processor, outlives every screen).
     // Screens submit work here and guard completions with their own Lifetime.

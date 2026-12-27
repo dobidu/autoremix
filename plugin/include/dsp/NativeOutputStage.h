@@ -15,6 +15,7 @@
 #include <cmath>
 
 #include "NativeLoudness.h"
+#include "NativeRenderTape.h"
 
 namespace autoremix::dsp::output {
 
@@ -35,14 +36,18 @@ inline OutputReport finish_output(juce::AudioBuffer<float>& buf, double ceiling_
     }
     if (n == 0) return rep;
 
+    // The trim; a render tape (37-02) replays the mix's trim in stem renders,
+    // so their levels match the mix file (no per-stem ceiling).
     const double ceiling = std::pow(10.0, ceiling_dbtp / 20.0);
-    double tp = loudness::peaks(buf).second;
-    if (tp > ceiling) {
-        const double g = ceiling / tp;
+    const double g = tape::decide<double>("output_trim", [&] {
+        const double peak = loudness::peaks(buf).second;
+        return peak > ceiling ? ceiling / peak : 1.0;
+    });
+    if (g != 1.0) {
         buf.applyGain((float) g);
         rep.gain_db = 20.0 * std::log10(g);
-        tp *= g;
     }
+    double tp = loudness::peaks(buf).second;
     rep.true_peak_db = tp > 0.0 ? 20.0 * std::log10(tp) : -200.0;
     return rep;
 }

@@ -297,6 +297,8 @@ apply_samples(juce::AudioBuffer<float>&             dest,
               juce::AudioFormatManager&             fmt)
 {
     juce::ignoreUnused(song);  // reserved for future per-placement analysis
+    // Samples are added sound: in a stem render (37-02) they go to the fx stem only.
+    if (!tape::additive()) return;
 
     for (const auto& p : placements) {
         auto buf = load_and_stretch_sample(p.entry, dest_sr, dest_bpm, fmt);

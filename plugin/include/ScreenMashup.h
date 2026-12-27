@@ -666,6 +666,7 @@ private:
         setRendering(true);
 
         auto params = buildParams();
+        generated_params_ = params;   // the stem export renders with these (37-02)
 
         // The job can finish after this screen is gone (R-02): guard on our Lifetime.
         ctx_.run_mashup(std::move(params),
@@ -710,12 +711,14 @@ private:
         ctx_.mashup_output_path = juce::String(r.output_path.string());
         ctx_.output_path        = ctx_.mashup_output_path;
         ctx_.render_is_mashup   = true;
+        ctx_.shown_mashup_params = generated_params_;
         if (ctx_.set_status)
             ctx_.set_status("Mashup ready: " + juce::String(r.length_sec, 1) + " s"
                             + (r.note.empty() ? juce::String() : ". " + juce::String(r.note)));
         if (ctx_.navigate) ctx_.navigate(ScreenId::Render);
     }
 
+    autoremix::MashupParams generated_params_;   // of the last Generate (37-02)
     juce::Label header_lbl_;
 
     juce::Label a_header_lbl_, a_info_lbl_;

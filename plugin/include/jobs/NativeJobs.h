@@ -469,6 +469,95 @@ render_remix(juce::AudioFormatManager& fmt,
 
 // ── Mashup ──────────────────────────────────────────────────────────────────
 
+namespace detail_mashup {
+
+namespace eng = autoremix::dsp::engines;
+
+/** Stems at one rate and engine parameters for a mashup job; error set when
+ *  it cannot run. The analyses are held here (the parameters point at them). */
+struct Prepared {
+    autoremix::dsp::separators::NativeStems a, b;
+    double sr = 0.0;
+    eng::MashupParams mp;
+    std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis> an_a, an_b;
+    std::string error;
+};
+
+inline std::unique_ptr<Prepared>
+prepare(juce::AudioFormatManager& fmt, const autoremix::StemPaths& stems_a_paths,
+        const autoremix::StemPaths& stems_b_paths, const autoremix::MashupParams& params,
+        const CancelToken& cancel, const autoremix::session::AnalysisCache& cache)
+{
+    auto job = std::make_unique<Prepared>();
+    double sr_b = 0.0;
+    job->a = io::load_native_stems(fmt, stems_a_paths, job->sr);
+    job->b = io::load_native_stems(fmt, stems_b_paths, sr_b);
+    const double sr_a = job->sr;
+    if (sr_a <= 0.0 || sr_b <= 0.0) { job->error = "Mashup needs both tracks' stems"; return job; }
+    if (is_cancelled(cancel)) { job->error = "cancelled"; return job; }
+
+    // The engine works at one rate: bring B to A's rate, which is also the
+    // output rate (R-10).
+    if (std::abs(sr_a - sr_b) > 0.5) {
+        for (auto* b : { &job->b.vocals, &job->b.drums, &job->b.bass, &job->b.other })
+            *b = autoremix::dsp::resample(*b, sr_b, sr_a);
+        if (is_cancelled(cancel)) { job->error = "cancelled"; return job; }
+    }
+
+    auto& mp = job->mp;
+    mp.stem_gains_a             = params.stem_gains_a;
+    mp.stem_gains_b             = params.stem_gains_b;
+    mp.has_target_bpm           = params.has_target_bpm;
+    mp.target_bpm               = params.target_bpm;
+    mp.target_key               = params.target_key;
+    mp.bpm_modifier             = params.bpm_modifier;
+    mp.master_pitch_offset_semi = params.master_pitch_offset_semi;
+    mp.master_reverb_mix        = params.master_reverb_mix;
+    mp.master_reverb_room       = params.master_reverb_room;
+    mp.highpass_b_hz            = params.highpass_b_hz;
+    mp.auto_tempo_ratio         = params.auto_tempo_ratio;
+    mp.auto_key_shift           = params.auto_key_shift;
+    mp.auto_gain_match          = params.auto_gain_match;
+    // Cached analyses of the source files (36-01): the engine takes tempo and
+    // key from them, and the auto match needs them.
+    if (auto x = cache.lookup(stems_a_paths.source_hash))
+        job->an_a = std::make_shared<const autoremix::dsp::analysis::TrackAnalysis>(std::move(*x));
+    if (auto x = cache.lookup(stems_b_paths.source_hash))
+        job->an_b = std::make_shared<const autoremix::dsp::analysis::TrackAnalysis>(std::move(*x));
+    mp.analysis_a = job->an_a.get();
+    mp.analysis_b = job->an_b.get();
+    // Transition mode (36-02): B takes over from A on the analyses' bars.
+    mp.mode            = params.mode;
+    mp.transition_type = params.transition_type;
+    mp.transition_bars = params.transition_bars;
+    mp.crossfade_curve = params.crossfade_curve;
+    mp.add_riser       = params.add_riser;
+    // Arrangements (36-03) and phrase lock; user cues from the sources' sidecars.
+    mp.arrangement     = params.arrangement;
+    mp.phrase_lock     = params.phrase_lock;
+    mp.preview         = params.preview;   // EX-06: the window ±8 bars only
+    if (!params.file_a.empty()) mp.cues_a = load_user_cues(juce::File(juce::String(params.file_a.string())));
+    if (!params.file_b.empty()) mp.cues_b = load_user_cues(juce::File(juce::String(params.file_b.string())));
+    const bool arranged = !mp.arrangement.empty() && mp.arrangement != "none";
+    if ((mp.mode == "transition" || arranged) && (!job->an_a || !job->an_b))
+        job->error = "Analyse both tracks first";
+    return job;
+}
+
+/** How a mashup render is written: format, markers, tempo, key. */
+inline autoremix::dsp::wav::WavOptions
+wav_options(const autoremix::MashupParams& params, eng::MashupResult& mr, const eng::MashupParams& mp)
+{
+    autoremix::dsp::wav::WavOptions wo;
+    wo.format    = autoremix::dsp::wav::format_from_id(params.export_format);
+    wo.markers   = std::move(mr.markers);
+    wo.tempo_bpm = mr.target_bpm;
+    wo.key       = autoremix::dsp::wav::shift_key(mr.target_key, (int) std::lround(mp.master_pitch_offset_semi));
+    return wo;
+}
+
+} // namespace detail_mashup
+
 inline autoremix::MashupResult
 run_mashup(juce::AudioFormatManager& fmt,
            const autoremix::StemPaths& stems_a_paths,
@@ -490,64 +579,14 @@ run_mashup(juce::AudioFormatManager& fmt,
     }
 
     autoremix::MashupResult result;
-    double sr_a = 0.0, sr_b = 0.0;
-    auto stems_a = io::load_native_stems(fmt, stems_a_paths, sr_a);
-    auto stems_b = io::load_native_stems(fmt, stems_b_paths, sr_b);
-    if (sr_a <= 0.0 || sr_b <= 0.0) {
-        result.error_message = "Mashup needs both tracks' stems";
-        return result;
-    }
-    if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
-
-    // The engine works at one rate: bring B to A's rate, which is also the
-    // output rate (R-10).
-    if (std::abs(sr_a - sr_b) > 0.5) {
-        for (auto* b : { &stems_b.vocals, &stems_b.drums, &stems_b.bass, &stems_b.other })
-            *b = autoremix::dsp::resample(*b, sr_b, sr_a);
-        if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
-    }
-
     namespace eng = autoremix::dsp::engines;
-    eng::MashupParams mp;
-    mp.stem_gains_a             = params.stem_gains_a;
-    mp.stem_gains_b             = params.stem_gains_b;
-    mp.has_target_bpm           = params.has_target_bpm;
-    mp.target_bpm               = params.target_bpm;
-    mp.target_key               = params.target_key;
-    mp.bpm_modifier             = params.bpm_modifier;
-    mp.master_pitch_offset_semi = params.master_pitch_offset_semi;
-    mp.master_reverb_mix        = params.master_reverb_mix;
-    mp.master_reverb_room       = params.master_reverb_room;
-    mp.highpass_b_hz            = params.highpass_b_hz;
-    mp.auto_tempo_ratio         = params.auto_tempo_ratio;
-    mp.auto_key_shift           = params.auto_key_shift;
-    mp.auto_gain_match          = params.auto_gain_match;
-    // Cached analyses of the source files (36-01): the engine takes tempo and
-    // key from them, and the auto match needs them.
-    const auto an_a = cache.lookup(stems_a_paths.source_hash);
-    const auto an_b = cache.lookup(stems_b_paths.source_hash);
-    mp.analysis_a = an_a ? &*an_a : nullptr;
-    mp.analysis_b = an_b ? &*an_b : nullptr;
-    // Transition mode (36-02): B takes over from A on the analyses' bars.
-    mp.mode            = params.mode;
-    mp.transition_type = params.transition_type;
-    mp.transition_bars = params.transition_bars;
-    mp.crossfade_curve = params.crossfade_curve;
-    mp.add_riser       = params.add_riser;
-    // Arrangements (36-03) and phrase lock; user cues from the sources' sidecars.
-    mp.arrangement     = params.arrangement;
-    mp.phrase_lock     = params.phrase_lock;
-    mp.preview         = params.preview;   // EX-06: the window ±8 bars only
-    if (!params.file_a.empty()) mp.cues_a = load_user_cues(juce::File(juce::String(params.file_a.string())));
-    if (!params.file_b.empty()) mp.cues_b = load_user_cues(juce::File(juce::String(params.file_b.string())));
-    const bool arranged = !mp.arrangement.empty() && mp.arrangement != "none";
-    if ((mp.mode == "transition" || arranged) && (!an_a || !an_b)) {
-        result.error_message = "Analyse both tracks first";
-        return result;
-    }
+    auto job = detail_mashup::prepare(fmt, stems_a_paths, stems_b_paths, params, cancel, cache);
+    if (!job->error.empty()) { result.error_message = job->error; return result; }
+    const double sr_a = job->sr;
+    const auto& mp = job->mp;
 
     try {
-        auto mr = eng::mashup(stems_a, stems_b, sr_a, mp);
+        auto mr = eng::mashup(job->a, job->b, sr_a, mp);
         if (mr.buffer.getNumSamples() == 0) {
             result.error_message = mr.note.empty() ? "Mashup produced empty buffer" : mr.note;
             return result;
@@ -560,12 +599,7 @@ run_mashup(juce::AudioFormatManager& fmt,
                             + juce::File(juce::String(params.file_b.string())).getFileNameWithoutExtension()
                             + (params.preview ? "_preview.wav" : "_mashup.wav");
         const auto out_path = out_dir.getChildFile(out_name);
-        autoremix::dsp::wav::WavOptions wo;
-        wo.format    = autoremix::dsp::wav::format_from_id(params.export_format);
-        wo.markers   = std::move(mr.markers);
-        wo.tempo_bpm = mr.target_bpm;
-        wo.key       = autoremix::dsp::wav::shift_key(mr.target_key, (int) std::lround(mp.master_pitch_offset_semi));
-        if (!io::write_render(out_path, mr.buffer, sr_a, std::move(wo))) {
+        if (!io::write_render(out_path, mr.buffer, sr_a, detail_mashup::wav_options(params, mr, mp))) {
             result.error_message = "Mashup WAV write failed";
             return result;
         }
@@ -583,39 +617,263 @@ run_mashup(juce::AudioFormatManager& fmt,
 }
 
 // ── Stem export bundle (37-02, EX-01) ───────────────────────────────────────
+//
+// The mix is rendered with a render tape recording; each post-FX stem is the
+// same render with the other stems silenced, replaying the tape (same tempo,
+// beats, gates, seeds, loudness and output trim), with generators off; the
+// "fx" render has every stem silent and generators on. Dry bundles carry the
+// separated stems instead. All files go through stems::write_bundle.
 
-struct StemExportResult {
-    bool                    success = false;
-    std::string             error_message;
-    std::string             note;
-    juce::File              folder;
-    std::vector<juce::File> files;
-};
+using StemExportResult = autoremix::StemExportResult;
 
 /** Called after each render or file of the export: (done, total). */
 using StemProgress = std::function<void(int, int)>;
 
-inline StemExportResult
-export_remix_stems(juce::AudioFormatManager&, const std::vector<autoremix::dsp::presets::NativeRemixPreset>&,
-                   const autoremix::StemPaths&, const autoremix::RemixParams&, const juce::File&,
-                   const juce::String&, bool, const CancelToken&,
-                   autoremix::session::AnalysisCache = autoremix::session::AnalysisCache(),
-                   std::vector<autoremix::dsp::analysis::CuePoint> = {}, StemProgress = {})
+namespace detail_stems {
+
+namespace sep = autoremix::dsp::separators;
+inline constexpr const char* kStemNames[4] = { "vocals", "drums", "bass", "other" };
+
+inline constexpr int kNone = -1;   // solo(): every stem silenced (the fx render)
+inline constexpr int kAll  = -2;   // solo(): every stem kept (the mix render)
+
+/** A copy of the stems with all but `keep` (0..3) silenced, or kNone / kAll. */
+inline sep::NativeStems solo(const sep::NativeStems& in, int keep)
 {
-    StemExportResult r;
-    r.error_message = "not implemented";
-    return r;
+    sep::NativeStems s;
+    const juce::AudioBuffer<float>* src[4] = { &in.vocals, &in.drums, &in.bass, &in.other };
+    juce::AudioBuffer<float>* dst[4] = { &s.vocals, &s.drums, &s.bass, &s.other };
+    for (int i = 0; i < 4; ++i) {
+        dst[i]->makeCopyOf(*src[i]);
+        if (keep != kAll && i != keep) dst[i]->clear();
+    }
+    return s;
+}
+
+inline juce::AudioBuffer<float> copy_of(const juce::AudioBuffer<float>& b)
+{
+    juce::AudioBuffer<float> c;
+    c.makeCopyOf(b);
+    return c;
+}
+
+/** Note for stems that went over full scale in a fixed-point format. */
+inline void check_over(std::string& note, const std::string& name, const juce::AudioBuffer<float>& b,
+                       autoremix::dsp::wav::Format f)
+{
+    if (f == autoremix::dsp::wav::Format::float32 || b.getNumSamples() == 0) return;
+    if (b.getMagnitude(0, b.getNumSamples()) <= 1.0f) return;
+    note += (note.empty() ? "" : "; ") + name + " peaks over 0 dBFS (choose 32-bit float to keep it)";
+}
+
+/** The renders of a post-FX bundle: the mix (recording), then one replay per
+ *  part. `render(stems, a_keep, b_keep)` renders with only the given stems
+ *  (-1 = none on that side); `parts` names them. Returns false if cancelled. */
+struct Part { std::string name; int a_keep; int b_keep; bool additive; };
+
+template <class RenderFn>
+bool render_parts(RenderFn&& render, const std::vector<Part>& parts,
+                  std::vector<autoremix::dsp::stems::NamedBuffer>& files, autoremix::dsp::tape::RenderTape& t,
+                  const CancelToken& cancel, const StemProgress& progress, int done, int total,
+                  std::string& note, autoremix::dsp::wav::Format format)
+{
+    namespace tape = autoremix::dsp::tape;
+    int mismatch = 0;
+    for (const auto& part : parts) {
+        if (is_cancelled(cancel)) return false;
+        t.replay(part.additive);
+        juce::AudioBuffer<float> b;
+        {
+            tape::Scope scope(t);
+            b = render(part.a_keep, part.b_keep);
+        }
+        mismatch += t.mismatch;
+        check_over(note, part.name, b, format);
+        files.push_back({ part.name, std::move(b) });
+        if (progress) progress(++done, total);
+    }
+    if (mismatch > 0)
+        note += (note.empty() ? "" : "; ") + std::string("stem renders took ") + std::to_string(mismatch)
+              + " decisions of their own (may not add up to the mix exactly)";
+    return true;
+}
+
+} // namespace detail_stems
+
+inline StemExportResult
+export_remix_stems(juce::AudioFormatManager& fmt,
+                   const std::vector<autoremix::dsp::presets::NativeRemixPreset>& presets,
+                   const autoremix::StemPaths& stems, const autoremix::RemixParams& params,
+                   const juce::File& dest_parent, const juce::String& base_name, bool post_fx,
+                   const CancelToken& cancel,
+                   autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache(),
+                   std::vector<autoremix::dsp::analysis::CuePoint> user_cues = {},
+                   StemProgress progress = {})
+{
+    namespace tape = autoremix::dsp::tape;
+    using autoremix::dsp::stems::NamedBuffer;
+    StemExportResult result;
+    if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
+    double sr = 0.0;
+    const auto native = io::load_native_stems(fmt, stems, sr);
+    if (sr <= 0.0) { result.error_message = "Could not read stems"; return result; }
+
+    const autoremix::dsp::presets::NativeRemixPreset* preset = nullptr;
+    for (auto& p : presets)
+        if (p.id == params.engine_id) { preset = &p; break; }
+    const auto track = cache.lookup(stems.source_hash);
+
+    const int total = (post_fx ? 6 : 1) + 1;   // renders + the write
+    int done = 0;
+    std::vector<NamedBuffer> files;
+    autoremix::params::RenderInfo info;
+    tape::RenderTape t;
+    const auto format = autoremix::dsp::wav::format_from_id(params.export_format);
+    try {
+        auto render = [&](const autoremix::dsp::separators::NativeStems& in, autoremix::params::RenderInfo* inf) {
+            auto out = autoremix::params::render_stems(detail_stems::solo(in, detail_stems::kAll), sr, preset, params, fmt,
+                                                       track ? &*track : nullptr, user_cues, inf);
+            autoremix::dsp::output::finish_output(out);
+            return out;
+        };
+        {
+            tape::Scope scope(t);
+            files.push_back({ "mix", render(native, &info) });
+        }
+        if (progress) progress(++done, total);
+
+        if (post_fx) {
+            std::vector<detail_stems::Part> parts;
+            for (int k = 0; k < 4; ++k) parts.push_back({ detail_stems::kStemNames[k], k, -1, false });
+            parts.push_back({ "fx", -1, -1, true });
+            auto solo_render = [&](int keep, int) { return render(detail_stems::solo(native, keep), nullptr); };
+            if (!detail_stems::render_parts(solo_render, parts, files, t, cancel, progress, done, total,
+                                            result.note, format)) {
+                result.error_message = "cancelled";
+                return result;
+            }
+            done += (int) parts.size();
+        } else {
+            for (int k = 0; k < 4; ++k) {
+                const juce::AudioBuffer<float>* src[4] = { &native.vocals, &native.drums, &native.bass, &native.other };
+                files.push_back({ detail_stems::kStemNames[k], detail_stems::copy_of(*src[k]) });
+            }
+        }
+    } catch (const std::exception& e) {
+        result.error_message = std::string("engine exception: ") + e.what();
+        return result;
+    }
+    if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
+
+    autoremix::dsp::wav::WavOptions wo;
+    wo.format    = format;
+    wo.markers   = post_fx ? info.markers : std::vector<autoremix::dsp::wav::Marker>{};
+    wo.tempo_bpm = info.tempo_bpm;
+    wo.key       = info.key;
+    // A dry bundle is on the source's timeline: the mix keeps its own markers
+    // only when it shares that timeline, so a dry bundle gets none.
+    auto bundle = autoremix::dsp::stems::write_bundle(dest_parent, base_name, std::move(files), sr, wo);
+    if (!bundle.ok) { result.error_message = bundle.error; return result; }
+    if (progress) progress(total, total);
+    result.success = true;
+    result.folder  = bundle.folder;
+    result.files   = std::move(bundle.files);
+    return result;
 }
 
 inline StemExportResult
-export_mashup_stems(juce::AudioFormatManager&, const autoremix::StemPaths&, const autoremix::StemPaths&,
-                    const autoremix::MashupParams&, const juce::File&, const juce::String&, bool,
-                    const CancelToken&, autoremix::session::AnalysisCache = autoremix::session::AnalysisCache(),
-                    StemProgress = {})
+export_mashup_stems(juce::AudioFormatManager& fmt,
+                    const autoremix::StemPaths& stems_a_paths, const autoremix::StemPaths& stems_b_paths,
+                    const autoremix::MashupParams& params_in, const juce::File& dest_parent,
+                    const juce::String& base_name, bool post_fx, const CancelToken& cancel,
+                    autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache(),
+                    StemProgress progress = {})
 {
-    StemExportResult r;
-    r.error_message = "not implemented";
-    return r;
+    namespace tape = autoremix::dsp::tape;
+    namespace eng  = autoremix::dsp::engines;
+    using autoremix::dsp::stems::NamedBuffer;
+    StemExportResult result;
+    if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
+
+    // B's vocal over A's music (SG-03) swaps the tracks before the engine; the
+    // files keep the names of the tracks as the user loaded them.
+    auto params = params_in;
+    const bool swapped = params.swap_ab;
+    if (swapped) { params.swap_ab = false; std::swap(params.file_a, params.file_b); }
+    auto job = detail_mashup::prepare(fmt, swapped ? stems_b_paths : stems_a_paths,
+                                      swapped ? stems_a_paths : stems_b_paths, params, cancel, cache);
+    if (!job->error.empty()) { result.error_message = job->error; return result; }
+    const char* name_a = swapped ? "B" : "A";
+    const char* name_b = swapped ? "A" : "B";
+
+    const int total = (post_fx ? 10 : 1) + 1;
+    int done = 0;
+    std::vector<NamedBuffer> files;
+    autoremix::dsp::wav::WavOptions wo;
+    tape::RenderTape t;
+    const auto format = autoremix::dsp::wav::format_from_id(params.export_format);
+    try {
+        auto render = [&](int a_keep, int b_keep, eng::MashupResult* keep_result) {
+            auto mr = eng::mashup(a_keep == detail_stems::kAll ? job->a : detail_stems::solo(job->a, a_keep),
+                                  b_keep == detail_stems::kAll ? job->b : detail_stems::solo(job->b, b_keep), job->sr, job->mp);
+            autoremix::dsp::output::finish_output(mr.buffer);
+            auto out = std::move(mr.buffer);
+            if (keep_result) *keep_result = std::move(mr);
+            return out;
+        };
+        {
+            tape::Scope scope(t);
+            eng::MashupResult mr;
+            auto mix = render(detail_stems::kAll, detail_stems::kAll, &mr);
+            if (mix.getNumSamples() == 0) {
+                result.error_message = mr.note.empty() ? "Mashup produced empty buffer" : mr.note;
+                return result;
+            }
+            wo = detail_mashup::wav_options(params, mr, job->mp);
+            files.push_back({ "mix", std::move(mix) });
+        }
+        if (progress) progress(++done, total);
+
+        if (post_fx) {
+            std::vector<detail_stems::Part> parts;
+            for (int side = 0; side < 2; ++side)
+                for (int k = 0; k < 4; ++k)
+                    parts.push_back({ std::string(side == 0 ? name_a : name_b) + " " + detail_stems::kStemNames[k],
+                                      side == 0 ? k : -1, side == 1 ? k : -1, false });
+            // Same file order for a swapped mashup: A's stems first.
+            if (swapped) std::rotate(parts.begin(), parts.begin() + 4, parts.end());
+            parts.push_back({ "fx", -1, -1, true });
+            auto part_render = [&](int a_keep, int b_keep) { return render(a_keep, b_keep, nullptr); };
+            if (!detail_stems::render_parts(part_render, parts, files, t, cancel, progress, done, total,
+                                            result.note, format)) {
+                result.error_message = "cancelled";
+                return result;
+            }
+        } else {
+            // Dry: each track's separated stems on its own timeline.
+            for (int side = 0; side < 2; ++side) {
+                const bool is_a = (side == 0) != swapped;   // internal track for the user's A / B
+                const auto& st = is_a ? job->a : job->b;
+                const juce::AudioBuffer<float>* src[4] = { &st.vocals, &st.drums, &st.bass, &st.other };
+                for (int k = 0; k < 4; ++k)
+                    files.push_back({ std::string(side == 0 ? "A " : "B ") + detail_stems::kStemNames[k],
+                                      detail_stems::copy_of(*src[k]) });
+            }
+            wo.markers.clear();   // the stems are on the sources' timelines
+        }
+    } catch (const std::exception& e) {
+        result.error_message = std::string("mashup exception: ") + e.what();
+        return result;
+    }
+    if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
+
+    auto bundle = autoremix::dsp::stems::write_bundle(dest_parent, base_name, std::move(files), job->sr, wo);
+    if (!bundle.ok) { result.error_message = bundle.error; return result; }
+    if (progress) progress(total, total);
+    result.success = true;
+    result.folder  = bundle.folder;
+    result.files   = std::move(bundle.files);
+    return result;
 }
 
 } // namespace autoremix::jobs

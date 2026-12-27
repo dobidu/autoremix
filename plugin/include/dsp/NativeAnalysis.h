@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "NativeRenderTape.h"
+
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -355,7 +357,7 @@ inline std::vector<float> tempo_envelope(const std::vector<float>& mono, float l
     return env;
 }
 
-inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, double sr)
+inline TempoEstimate estimate_tempo_untaped(const juce::AudioBuffer<float>& audio, double sr)
 {
     TempoEstimate out;
     auto mono = to_mono(audio);
@@ -440,6 +442,12 @@ inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, doubl
         out.alt_score = std::clamp(std::max(r_at(period / 2.0), 0.0) / rho, 0.0, 1.0);
     }
     return out;
+}
+
+/** Tempo estimate; a render tape (37-02) records or replays it. */
+inline TempoEstimate estimate_tempo(const juce::AudioBuffer<float>& audio, double sr)
+{
+    return tape::decide<TempoEstimate>("estimate_tempo", [&] { return estimate_tempo_untaped(audio, sr); });
 }
 
 /** Tempo for the engines: never 0. Falls back to 120 BPM when the tempo is
@@ -545,12 +553,12 @@ track_beats(const juce::AudioBuffer<float>& audio, double sr, double bpm)
 inline std::vector<double>
 detect_beats(const juce::AudioBuffer<float>& audio, double sr)
 {
-    return track_beats(audio, sr, detect_bpm(audio, sr));
+    return tape::decide<std::vector<double>>("detect_beats",
+                                             [&] { return track_beats(audio, sr, detect_bpm(audio, sr)); });
 }
 
 inline std::vector<double>
-detect_onsets(const juce::AudioBuffer<float>& audio, double sr,
-              double min_gap_ms = 80.0, double threshold = 0.3)
+detect_onsets_untaped(const juce::AudioBuffer<float>& audio, double sr, double min_gap_ms, double threshold)
 {
     auto mono = to_mono(audio);
     if ((int) mono.size() < kFftSize * 2) return {0.0};
@@ -578,6 +586,15 @@ detect_onsets(const juce::AudioBuffer<float>& audio, double sr,
     }
     if (onsets.empty()) onsets.push_back(0.0);
     return onsets;
+}
+
+/** Onsets; a render tape (37-02) records or replays them. */
+inline std::vector<double>
+detect_onsets(const juce::AudioBuffer<float>& audio, double sr,
+              double min_gap_ms = 80.0, double threshold = 0.3)
+{
+    return tape::decide<std::vector<double>>("detect_onsets",
+                                             [&] { return detect_onsets_untaped(audio, sr, min_gap_ms, threshold); });
 }
 
 inline std::vector<double>
@@ -646,8 +663,7 @@ inline int semitone_delta(const std::string& key_from, const std::string& key_to
 // ───────────────────────────────────────────────────────────────────────────
 
 inline std::vector<uint8_t>
-detect_energy_gates(const juce::AudioBuffer<float>& audio, double sr,
-                    double threshold_db = -20.0, double hold_ms = 50.0)
+detect_energy_gates_untaped(const juce::AudioBuffer<float>& audio, double sr, double threshold_db, double hold_ms)
 {
     auto mono = to_mono(audio);
     const int N = (int) mono.size();
@@ -684,6 +700,15 @@ detect_energy_gates(const juce::AudioBuffer<float>& audio, double sr,
         mask[(size_t) i] = held[(size_t) f];
     }
     return mask;
+}
+
+/** Energy gate mask; a render tape (37-02) records or replays it. */
+inline std::vector<uint8_t>
+detect_energy_gates(const juce::AudioBuffer<float>& audio, double sr,
+                    double threshold_db = -20.0, double hold_ms = 50.0)
+{
+    return tape::decide<std::vector<uint8_t>>(
+        "detect_energy_gates", [&] { return detect_energy_gates_untaped(audio, sr, threshold_db, hold_ms); });
 }
 
 // Compute EBU R128 integrated loudness in LUFS.
@@ -753,49 +778,72 @@ inline double integrated_loudness(const juce::AudioBuffer<float>& audio, double 
     return gated > 0.0 ? loudnessOf(gated) : loudnessOf(absPower);
 }
 
+/** The gains normalize_lufs applies, in order (each one only if its flag is
+ *  set). Computed without touching the audio: peak(x * g1) uses the same float
+ *  products applyGain makes, so applying them gives the same bytes as before. */
+struct NormalizeGains {
+    float g1 = 1.0f;  bool apply1 = false;
+    float g2 = 1.0f;  bool apply2 = false;
+};
+
+namespace detail {
+
+inline float peak_scaled(const juce::AudioBuffer<float>& audio, float g)
+{
+    float peak = 0.0f;
+    for (int c = 0; c < audio.getNumChannels(); ++c) {
+        const float* p = audio.getReadPointer(c);
+        for (int i = 0; i < audio.getNumSamples(); ++i) {
+            const float a = std::abs(p[i] * g);
+            if (a > peak) peak = a;
+        }
+    }
+    return peak;
+}
+
+} // namespace detail
+
+inline NormalizeGains
+normalize_gains(const juce::AudioBuffer<float>& audio, double sr, double target_lufs)
+{
+    NormalizeGains g;
+    if (audio.getNumSamples() == 0) return g;
+
+    const double measured = integrated_loudness(audio, sr);
+    if (!std::isfinite(measured)) {
+        // Peak-normalise to -1 dBFS instead.
+        const float peak = detail::peak_scaled(audio, 1.0f);
+        if (peak < 1e-9f) return g;
+        g.g1 = std::pow(10.0f, -1.0f / 20.0f) / peak;
+        g.apply1 = true;
+        return g;
+    }
+
+    const double gainDb = target_lufs - measured;
+    g.g1 = (float) std::pow(10.0, gainDb / 20.0);
+    g.apply1 = true;
+
+    // Safety: pull back if peak > -0.5 dBFS after gain
+    const float peak = detail::peak_scaled(audio, g.g1);
+    const float peakLimit = std::pow(10.0f, -0.5f / 20.0f);
+    if (peak > peakLimit && peak > 1e-9f) {
+        g.g2 = peakLimit / peak;
+        g.apply2 = true;
+    }
+    return g;
+}
+
+/** In-place gain to a loudness target. A render tape (37-02) records or
+ *  replays the gains, so stem renders get the mix render's gain. */
 inline void
 normalize_lufs(juce::AudioBuffer<float>& audio, double sr,
                double target_lufs = -14.0)
 {
-    const int N = audio.getNumSamples();
-    if (N == 0) return;
-
-    auto peakNorm = [&](float dbTarget) {
-        float peak = 0.0f;
-        for (int c = 0; c < audio.getNumChannels(); ++c) {
-            const float* p = audio.getReadPointer(c);
-            for (int i = 0; i < N; ++i) {
-                const float a = std::abs(p[i]);
-                if (a > peak) peak = a;
-            }
-        }
-        if (peak < 1e-9f) return;
-        const float gain = std::pow(10.0f, dbTarget / 20.0f) / peak;
-        audio.applyGain(gain);
-    };
-
-    const double measured = integrated_loudness(audio, sr);
-    if (!std::isfinite(measured)) {
-        peakNorm(-1.0f);
-        return;
-    }
-
-    const double gainDb = target_lufs - measured;
-    const double gain   = std::pow(10.0, gainDb / 20.0);
-    audio.applyGain((float) gain);
-
-    // Safety: pull back if peak > -0.5 dBFS after gain
-    float peak = 0.0f;
-    for (int c = 0; c < audio.getNumChannels(); ++c) {
-        const float* p = audio.getReadPointer(c);
-        for (int i = 0; i < N; ++i) {
-            const float a = std::abs(p[i]);
-            if (a > peak) peak = a;
-        }
-    }
-    const float peakLimit = std::pow(10.0f, -0.5f / 20.0f);
-    if (peak > peakLimit && peak > 1e-9f)
-        audio.applyGain(peakLimit / peak);
+    if (audio.getNumSamples() == 0) return;
+    const auto g = tape::decide<NormalizeGains>("normalize_lufs",
+                                                [&] { return normalize_gains(audio, sr, target_lufs); });
+    if (g.apply1) audio.applyGain(g.g1);
+    if (g.apply2) audio.applyGain(g.g2);
 }
 
 // ───────────────────────────────────────────────────────────────────────────

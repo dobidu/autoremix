@@ -290,11 +290,13 @@ analyze_structure(const juce::AudioBuffer<float>& audio, double sr, const Rhythm
 }
 
 // Complete entry point — all SongStructure fields populated.
+// A render tape (37-02) records or replays the result.
 inline SongStructure
 analyze_structure(const juce::AudioBuffer<float>& audio, double sr)
 {
     if (audio.getNumSamples() == 0 || sr <= 0.0) return {};
-    return analyze_structure(audio, sr, analyze_rhythm(audio, sr));
+    return tape::decide<SongStructure>("analyze_structure",
+                                       [&] { return analyze_structure(audio, sr, analyze_rhythm(audio, sr)); });
 }
 
 } // namespace autoremix::dsp::analysis

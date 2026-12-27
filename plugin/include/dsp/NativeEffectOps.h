@@ -86,7 +86,9 @@ inline std::uint64_t
 op_seed(const juce::AudioBuffer<float>& in, const OpParams& p, std::string_view op)
 {
     if (p.seed != 0) return p.seed ^ ar_rand::hash_string(op);
-    return ar_rand::content_seed(in) ^ ar_rand::hash_string(op);
+    // A render tape (37-02) replays the mix render's seed in stem renders.
+    const auto content = tape::decide<std::uint64_t>("content_seed", [&] { return ar_rand::content_seed(in); });
+    return content ^ ar_rand::hash_string(op);
 }
 
 /** Circular delay line with a cubic-Hermite fractional read. read(d) returns
@@ -727,6 +729,7 @@ vinyl_sim(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
     // Per-render generator seeded from the input: same input, same crackle,
     // and no shared state between parallel renders (R-25, R-44).
     ar_rand::Rng rng(detail_ops::op_seed(in, p, "vinyl_sim"));
+    const bool additive = tape::additive();
     const int burst_len = std::max(1, (int) (sr * 0.005));  // 5 ms burst
 
     for (int c = 0; c < ch; ++c) {
@@ -742,7 +745,9 @@ vinyl_sim(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
 
             // Crackle bursts (Bernoulli event → 5 ms noise burst)
             if (crack_burst > 0) {
-                d[i] = d[i] + (float) (p.crackle_amount * rng.uniform(-1.0, 1.0));
+                // Added sound: only where the tape lets generators play (37-02).
+                const float crack = (float) (p.crackle_amount * rng.uniform(-1.0, 1.0));
+                if (additive) d[i] = d[i] + crack;
                 --crack_burst;
             } else if (rng.uniform01() < 0.0001) {
                 crack_burst = burst_len;

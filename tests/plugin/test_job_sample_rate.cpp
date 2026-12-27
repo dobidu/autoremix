@@ -705,7 +705,8 @@ TEST_CASE("EX-01: export_remix_stems writes dry and post-FX bundles", "[remix][E
     SECTION("post-FX: stems + fx, the mix file equals the plain render") {
         int last_done = 0, last_total = 0;
         const auto r = autoremix::jobs::export_remix_stems(fmt, { preset }, sp, params, dest, "Song", true, cancel,
-                                                           {}, {}, [&](int done, int total) { last_done = done; last_total = total; });
+                                                           autoremix::session::AnalysisCache(), {},
+                                                           [&](int done, int total) { last_done = done; last_total = total; });
         INFO(r.error_message);
         REQUIRE(r.success);
         const auto names = file_names(r);

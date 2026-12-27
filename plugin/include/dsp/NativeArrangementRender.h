@@ -58,7 +58,7 @@ inline MashupResult mashup_arranged(const separators::NativeStems& a, const sepa
         const auto& src_a = mashup_detail::get_stem(a, name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
         if (use_a(name) && gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a, crop, 0);
+            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a + mashup_detail::master_semis(p), crop, 0);
             x.applyGain(gain_a);
             channels = std::max(channels, x.getNumChannels());
             total = std::max(total, x.getNumSamples());

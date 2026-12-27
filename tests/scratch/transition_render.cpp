@@ -12,12 +12,19 @@
 //       --suggest (plan 36-04) prints every suggestion for the pair with its
 //       reasons and renders the top three with their settings
 //       (<A>_x_<B>_s<N>_<type>.wav) plus a preview of the first (_preview.wav).
+//       --stems (plan 37-02) writes post-FX stem bundles (render tape) for an
+//       overlay with master pitch, a crossfade transition with riser and the
+//       C&S / slowed+reverb remixes of A; prints how far the summed stems are
+//       from the mix, tape mismatches and the time each render took.
 
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
 #include "dsp/NativeLoudness.h"
 #include "dsp/NativeMashupEngine.h"
 #include "dsp/NativeOutputStage.h"
+#include "dsp/NativeRemixEngines.h"
+#include "dsp/NativeRenderTape.h"
+#include "dsp/NativeStemBundle.h"
 #include "dsp/NativeWavWriter.h"
 #include "dsp/NativeResample.h"
 #include "dsp/NativeSuggestions.h"
@@ -118,6 +125,83 @@ double peak(const juce::AudioBuffer<float>& b)
     return m;
 }
 
+
+sep::NativeStems solo(const sep::NativeStems& in, int keep)
+{
+    sep::NativeStems s = in;
+    juce::AudioBuffer<float>* parts[4] = { &s.vocals, &s.drums, &s.bass, &s.other };
+    for (int i = 0; i < 4; ++i)
+        if (keep != -2 && i != keep) parts[i]->clear();
+    return s;
+}
+
+/** A post-FX bundle the way export_*_stems builds it; prints the residual of
+ *  the summed stems against the mix. render(a_keep, b_keep): -2 all, -1 none. */
+template <class Render>
+int stem_bundle(const juce::File& out_dir, const juce::String& base, Render&& render, bool two_tracks)
+{
+    namespace tape = autoremix::dsp::tape;
+    namespace stems = autoremix::dsp::stems;
+    const char* names[4] = { "vocals", "drums", "bass", "other" };
+    tape::RenderTape t;
+    std::vector<stems::NamedBuffer> files;
+    auto t0 = juce::Time::getMillisecondCounterHiRes();
+    {
+        tape::Scope sc(t);
+        auto mix = render(-2, -2);
+        autoremix::dsp::output::finish_output(mix);
+        files.push_back({ "mix", std::move(mix) });
+    }
+    const double mix_ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    struct P { std::string name; int a, b; bool add; };
+    std::vector<P> parts;
+    for (int side = 0; side < (two_tracks ? 2 : 1); ++side)
+        for (int k = 0; k < 4; ++k)
+            parts.push_back({ (two_tracks ? std::string(side ? "B " : "A ") : std::string()) + names[k],
+                              side == 0 ? k : -1, side == 1 ? k : -1, false });
+    parts.push_back({ "fx", -1, -1, true });
+    int mismatch = 0;
+    t0 = juce::Time::getMillisecondCounterHiRes();
+    for (const auto& p : parts) {
+        t.replay(p.add);
+        juce::AudioBuffer<float> b;
+        {
+            tape::Scope sc(t);
+            b = render(p.a, p.b);
+            autoremix::dsp::output::finish_output(b);   // inside the scope: replays the mix's trim
+        }
+        mismatch += t.mismatch;
+        files.push_back({ p.name, std::move(b) });
+    }
+    const double parts_ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    // Residual of the summed stems against the mix.
+    const auto& mix = files[0].buffer;
+    juce::AudioBuffer<float> sum(mix.getNumChannels(), mix.getNumSamples());
+    sum.clear();
+    for (size_t i = 1; i < files.size(); ++i)
+        for (int c = 0; c < sum.getNumChannels(); ++c)
+            sum.addFrom(c, 0, files[i].buffer, std::min(c, files[i].buffer.getNumChannels() - 1), 0,
+                        std::min(sum.getNumSamples(), files[i].buffer.getNumSamples()));
+    double e = 0.0, pw = 0.0;
+    for (int c = 0; c < sum.getNumChannels(); ++c)
+        for (int i = 0; i < sum.getNumSamples(); ++i) {
+            const double d = (double) sum.getSample(c, i) - mix.getSample(c, i);
+            e += d * d;
+            pw += (double) mix.getSample(c, i) * mix.getSample(c, i);
+        }
+    const double res = pw > 0.0 ? 10.0 * std::log10(std::max(e, 1e-30) / pw) : 0.0;
+    double fx_peak = 0.0;
+    for (int c = 0; c < files.back().buffer.getNumChannels(); ++c)
+        fx_peak = std::max(fx_peak, (double) files.back().buffer.getMagnitude(c, 0, files.back().buffer.getNumSamples()));
+    autoremix::dsp::wav::WavOptions o;
+    o.format = autoremix::dsp::wav::Format::float32;
+    const auto r = stems::write_bundle(out_dir, base, std::move(files), kSr, o);
+    std::printf("  %-34s residual %7.1f dB, mismatch %d, fx peak %.3f, mix %.1f s + %zu stem renders %.1f s -> %s\n",
+                base.toRawUTF8(), res, mismatch, fx_peak, mix_ms / 1000.0, parts.size(), parts_ms / 1000.0,
+                r.ok ? r.folder.getFileName().toRawUTF8() : r.error.c_str());
+    return (r.ok && mismatch == 0 && res <= -30.0) ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -132,11 +216,12 @@ int main(int argc, char** argv)
     const auto out_dir = cwd.getChildFile(juce::String::fromUTF8(argv[1]));
     out_dir.createDirectory();
     juce::String model;
-    bool automatic = false, arrangements = false, suggestions = false;
+    bool automatic = false, arrangements = false, suggestions = false, stem_mode = false;
     for (int i = 4; i < argc; ++i) {
         if (std::string(argv[i]) == "--auto") automatic = true;
         else if (std::string(argv[i]) == "--arr") arrangements = true;
         else if (std::string(argv[i]) == "--suggest") suggestions = true;
+        else if (std::string(argv[i]) == "--stems") stem_mode = true;
         else model = cwd.getChildFile(juce::String::fromUTF8(argv[i])).getFullPathName();
     }
 
@@ -156,6 +241,36 @@ int main(int argc, char** argv)
     std::printf("  A sections: %s\n  B sections: %s\n", labels(a.analysis).c_str(), labels(b.analysis).c_str());
 
     int bad = 0;
+    if (stem_mode) {
+        int bad = 0;
+        eng::MashupParams ov;
+        ov.analysis_a = &a.analysis;
+        ov.analysis_b = &b.analysis;
+        ov.auto_tempo_ratio = ov.auto_key_shift = ov.auto_gain_match = true;
+        ov.master_pitch_offset_semi = 1.0f;
+        ov.master_reverb_mix = 0.15f;
+        auto mash = [&](const eng::MashupParams& p) {
+            return [&a, &b, p](int ak, int bk) { return eng::mashup(solo(a.stems, ak), solo(b.stems, bk), kSr, p).buffer; };
+        };
+        bad += stem_bundle(out_dir, a.name + " x " + b.name + " overlay", mash(ov), true);
+        eng::MashupParams tr = ov;
+        tr.master_pitch_offset_semi = 0.0f;
+        tr.mode = "transition";
+        tr.transition_type = "crossfade";
+        tr.add_riser = true;
+        bad += stem_bundle(out_dir, a.name + " to " + b.name + " crossfade riser", mash(tr), true);
+        eng::RemixParams cs;
+        cs.tempo_factor = 0.8f; cs.pitch_shift_semi = -3.0f; cs.reverb_mix = 0.2f; cs.chop_interval_ms = 600.0f;
+        bad += stem_bundle(out_dir, a.name + " C&S",
+                           [&](int k, int) { return eng::chopped_and_screwed(solo(a.stems, k), kSr, cs); }, false);
+        eng::RemixParams sl;
+        sl.tempo_factor = 0.85f; sl.pitch_shift_semi = -1.0f; sl.reverb_mix = 0.35f;
+        bad += stem_bundle(out_dir, a.name + " slowed",
+                           [&](int k, int) { return eng::slowed_reverb(solo(a.stems, k), kSr, sl); }, false);
+        std::printf("%d problems\n", bad);
+        return bad == 0 ? 0 : 1;
+    }
+
     if (suggestions) {
         namespace sg = autoremix::dsp::suggestions;
         const auto list = sg::suggest(a.analysis, b.analysis);

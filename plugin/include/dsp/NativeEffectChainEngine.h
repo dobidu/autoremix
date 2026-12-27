@@ -108,6 +108,27 @@ sum_buffers(const std::array<const juce::AudioBuffer<float>*, 4>& arr)
     return mix_weighted(arr, w);
 }
 
+/** `op` on each buffer alone, summed (padded to the longest). All silent:
+ *  `op` on the (silent) sum, so the length is still the op's. */
+inline juce::AudioBuffer<float>
+op_per_stem_sum(const std::string& op, const std::array<const juce::AudioBuffer<float>*, 4>& raw,
+                double sr, const ops::OpParams& params)
+{
+    std::vector<juce::AudioBuffer<float>> outs;
+    for (const auto* b : raw)
+        if (b->getNumSamples() > 0 && b->getMagnitude(0, b->getNumSamples()) > 0.0f)
+            outs.push_back(dispatch_op(op, *b, sr, params));
+    if (outs.empty()) return dispatch_op(op, sum_buffers(raw), sr, params);
+    int ch = 0, n = 0;
+    for (const auto& o : outs) { ch = std::max(ch, o.getNumChannels()); n = std::max(n, o.getNumSamples()); }
+    juce::AudioBuffer<float> out(ch, n);
+    out.clear();
+    for (const auto& o : outs)
+        for (int c = 0; c < ch && o.getNumChannels() > 0; ++c)
+            out.addFrom(c, 0, o, std::min(c, o.getNumChannels() - 1), 0, o.getNumSamples());
+    return out;
+}
+
 } // namespace detail
 
 inline juce::AudioBuffer<float>
@@ -138,8 +159,16 @@ process_effect_chain(const separators::NativeStems& stemsIn,
             std::array<const juce::AudioBuffer<float>*, 4> raw = {
                 &arrays[0], &arrays[1], &arrays[2], &arrays[3]
             };
-            auto summed   = detail::sum_buffers(raw);
-            auto processed = detail::dispatch_op(step.op, summed, sr, step.params);
+            juce::AudioBuffer<float> processed;
+            if (step.op == "time_stretch" || step.op == "pitch_shift") {
+                // The stretcher's phase and timing follow its input: stretch
+                // each stem alone, then sum, so a stem render adds up to the
+                // mix (37-02). Silent stems are skipped.
+                processed = detail::op_per_stem_sum(step.op, raw, sr, step.params);
+            } else {
+                auto summed = detail::sum_buffers(raw);
+                processed = detail::dispatch_op(step.op, summed, sr, step.params);
+            }
             // Divide by 4 to match v3 chain_interpreter "share" semantics
             processed.applyGain(0.25f);
             for (int i = 0; i < 4; ++i) arrays[i].makeCopyOf(processed);

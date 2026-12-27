@@ -76,7 +76,7 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
         const auto& src_a = mashup_detail::get_stem(a, sp.name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, sp.name);
         if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            sp.a = mashup_detail::align_in(src_a, sr, stretch_a, delta_a, crop, 0);
+            sp.a = mashup_detail::align_in(src_a, sr, stretch_a, delta_a + mashup_detail::master_semis(p), crop, 0);
             sp.a.applyGain(gain_a);
             sp.has_a = true;
             channels = std::max(channels, sp.a.getNumChannels());
@@ -90,7 +90,7 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
             if (p.highpass_b_hz > 0.0f)
                 bb = engines::detail::apply_iir_filter(
                     bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
-            sp.b = mashup_detail::align_in(bb, sr, stretch_b, delta_b, crop, b_place);
+            sp.b = mashup_detail::align_in(bb, sr, stretch_b, delta_b + mashup_detail::master_semis(p), crop, b_place);
             sp.b.applyGain(gain_b * gain_lin_b);
             sp.has_b = true;
             channels = std::max(channels, sp.b.getNumChannels());
@@ -159,10 +159,15 @@ inline MashupResult mashup_transition(const separators::NativeStems& a, const se
                 pm += (double) mixed.getSample(0, rs + i) * mixed.getSample(0, rs + i);
                 pr += (double) r.getSample(0, i) * r.getSample(0, i);
             }
-            const float g = pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
-            for (int c = 0; c < channels; ++c)
-                for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
-                    mixed.addSample(c, rs + i, g * r.getSample(c, i));
+            // The level follows the mix; a render tape (37-02) replays it, and
+            // the riser plays only where generators may (the fx stem).
+            const float g = tape::decide<float>("riser_gain", [&] {
+                return pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
+            });
+            if (tape::additive())
+                for (int c = 0; c < channels; ++c)
+                    for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
+                        mixed.addSample(c, rs + i, g * r.getSample(c, i));
         }
     }
 
@@ -236,7 +241,7 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
         const auto& src_a = mashup_detail::get_stem(a, name);
         const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
         if (gain_a > 0.0f && src_a.getNumSamples() > 0) {
-            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a, crop, 0);
+            auto x = mashup_detail::align_in(src_a, sr, t.stretch_a, t.delta_a + mashup_detail::master_semis(p), crop, 0);
             x.applyGain(gain_a);
             channels = std::max(channels, x.getNumChannels());
             sa.push_back({ name, std::move(x) });
@@ -281,10 +286,14 @@ inline MashupResult mashup_breakdown_to_drop(const separators::NativeStems& a, c
             pm += (double) mixed.getSample(0, rs + i) * mixed.getSample(0, rs + i);
             pr += (double) r.getSample(0, i) * r.getSample(0, i);
         }
-        const float g = pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
-        for (int c = 0; c < channels; ++c)
-            for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
-                mixed.addSample(c, rs + i, g * r.getSample(c, i));
+        // Level from the mix, replayed by a render tape; fx stem only (37-02).
+        const float g = tape::decide<float>("riser_gain", [&] {
+            return pr > 0.0 && pm > 0.0 ? (float) (std::sqrt(pm / pr) * std::pow(10.0, -12.0 / 20.0)) : 0.25f;
+        });
+        if (tape::additive())
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < r.getNumSamples() && rs + i < total; ++i)
+                    mixed.addSample(c, rs + i, g * r.getSample(c, i));
     }
 
     mashup_detail::crop_output(mixed, crop);

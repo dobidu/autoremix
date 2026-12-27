@@ -283,3 +283,62 @@ TEST_CASE("UI: without both analyses the suggestions ask for them", "[editor][fl
     CHECK_FALSE(apply->isEnabled());
     CHECK_FALSE(preview->isEnabled());
 }
+
+// ── Plan 37-02: stem export on the render screen ─────────────────────────────
+
+TEST_CASE("UI: the render screen offers Export stems with post-FX once a render is shown", "[editor][flow][EX-01]")
+{
+    REQUIRE_DISPLAY();
+    AutoRemixAudioProcessor proc;
+    ScreenContext ctx;
+    ctx.params = &proc.getValueTreeState();
+    ctx.file_path = "/tmp/autoremix_flow/a.wav";
+    ctx.output_path = "/tmp/autoremix_flow/a_remix.wav";
+    ctx.render_restored = true;       // show the existing output, no render job
+    ctx.shown_remix_params = autoremix::RemixParams{};
+    ScreenRender screen(ctx, [](const autoremix::StemPaths&, const autoremix::RemixParams&,
+                                const std::filesystem::path&, const autoremix::jobs::CancelToken&) {
+        return autoremix::ProcessResult{};
+    });
+    screen.setSize(960, 600);
+
+    auto* exp = find_child<juce::TextButton>(screen, "export_stems");
+    auto* tgl = find_child<juce::ToggleButton>(screen, "export_post_fx");
+    REQUIRE(exp != nullptr);
+    REQUIRE(tgl != nullptr);
+    CHECK_FALSE(exp->isVisible());    // nothing rendered yet
+
+    screen.onEnter();
+    CHECK(exp->isVisible());
+    CHECK(tgl->isVisible());
+    CHECK(tgl->getToggleState());     // post-FX by default
+    CHECK(exp->getButtonText() == "Export stems...");
+    // Inside the window, not under the next button.
+    CHECK(screen.getLocalBounds().contains(exp->getBounds()));
+    CHECK(screen.getLocalBounds().contains(tgl->getBounds()));
+    screen.onExit();
+}
+
+TEST_CASE("UI: a generated mashup leaves its parameters for the stem export", "[editor][flow][EX-01]")
+{
+    REQUIRE_DISPLAY();
+    MashupRig rig;
+    ScreenMashup screen(rig.ctx);
+    screen.setSize(960, 620);
+    screen.onEnter();
+    auto* gen = find_button(screen, "Generate >");
+    REQUIRE(gen != nullptr);
+    gen->triggerClick();
+    pump_ms(200);
+    REQUIRE(rig.sent.size() == 1);
+    REQUIRE(rig.pending);
+    CHECK_FALSE(rig.ctx.shown_mashup_params.has_value());
+    autoremix::MashupResult r;
+    r.success = true;
+    r.output_path = "/tmp/autoremix_flow/a_x_b_mashup.wav";
+    rig.pending(r);
+    pump_ms(100);
+    REQUIRE(rig.ctx.shown_mashup_params.has_value());
+    CHECK(rig.ctx.shown_mashup_params->target_bpm == rig.sent[0].target_bpm);
+    CHECK(rig.ctx.shown_mashup_params->mode == rig.sent[0].mode);
+}

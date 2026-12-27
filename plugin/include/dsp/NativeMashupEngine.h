@@ -131,19 +131,41 @@ lookup_gain(const std::unordered_map<std::string, float>& m,
     return (it != m.end()) ? it->second : fallback;
 }
 
-/** One RubberBand pass for tempo + pitch together; a copy when neither changes. */
+/** The master pitch offset, applied in each stem's stretch pass (37-02): the
+ *  stems of a stem render then add up to the mix. */
+inline double master_semis(const MashupParams& p)
+{
+    return std::abs(p.master_pitch_offset_semi) > 1e-3f ? (double) p.master_pitch_offset_semi : 0.0;
+}
+
+/** One RubberBand pass for tempo + pitch together; a copy when neither changes.
+ *  The output is exactly round(n · ratio) samples, and a silent stem is not
+ *  stretched (zeros of that length): a stem render (37-02) then lines up with
+ *  the mix sample for sample. */
 inline juce::AudioBuffer<float>
-align(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis)
+align(const juce::AudioBuffer<float>& src, double sr, double ratio, double semis)
 {
     juce::AudioBuffer<float> out;
-    if (src.getNumSamples() == 0 || (std::abs(ratio - 1.0) <= 1e-3 && semis == 0)) {
+    if (src.getNumSamples() == 0 || (std::abs(ratio - 1.0) <= 1e-3 && std::abs(semis) <= 1e-3)) {
         out.makeCopyOf(src);
+        return out;
+    }
+    const int len = std::max(1, (int) std::llround(src.getNumSamples() * ratio));
+    if (src.getMagnitude(0, src.getNumSamples()) == 0.0f) {
+        out.setSize(src.getNumChannels(), len);
+        out.clear();
         return out;
     }
     TimePitchStretcher s((int) sr, src.getNumChannels());
     s.setTimeRatio(ratio);
-    if (semis != 0) s.setPitchSemitones((double) semis);
-    return s.process(src);
+    if (std::abs(semis) > 1e-3) s.setPitchSemitones(semis);
+    auto st = s.process(src);
+    if (st.getNumSamples() == len) return st;
+    out.setSize(src.getNumChannels(), len);
+    out.clear();
+    for (int c = 0; c < out.getNumChannels(); ++c)
+        out.copyFrom(c, 0, st, std::min(c, st.getNumChannels() - 1), 0, std::min(len, st.getNumSamples()));
+    return out;
 }
 
 /** Preview span on the output timeline (EX-06, plan 36-04), in samples. */
@@ -156,10 +178,10 @@ struct Crop {
 /** align() of `src` placed at output sample `at`, rendering only the part that
  *  lands in the crop (± margin); the rest stays silent. Same length as align(). */
 inline juce::AudioBuffer<float>
-align_in(const juce::AudioBuffer<float>& src, double sr, double ratio, int semis, const Crop& crop, long long at)
+align_in(const juce::AudioBuffer<float>& src, double sr, double ratio, double semis, const Crop& crop, long long at)
 {
     if (!crop.on || src.getNumSamples() == 0) return align(src, sr, ratio, semis);
-    const bool copy = std::abs(ratio - 1.0) <= 1e-3 && semis == 0;
+    const bool copy = std::abs(ratio - 1.0) <= 1e-3 && std::abs(semis) <= 1e-3;
     const double r = copy ? 1.0 : ratio;
     const int n = src.getNumSamples();
     const int len = copy ? n : (int) std::llround(n * r);
@@ -297,14 +319,10 @@ inline Targets targets(const MashupParams& p, const analysis::TrackAnalysis& ta,
     return t;
 }
 
-/** Master pitch, reverb and −14 LUFS, as every mashup render ends. */
+/** Reverb and −14 LUFS, as every mashup render ends. The master pitch is in
+ *  each stem's stretch pass (master_semis), not on the mix (37-02). */
 inline void finish(juce::AudioBuffer<float>& mixed, double sr, const MashupParams& p)
 {
-    if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {
-        TimePitchStretcher ps((int) sr, mixed.getNumChannels());
-        ps.setPitchSemitones((double) p.master_pitch_offset_semi);
-        mixed = ps.process(mixed);
-    }
     if (p.master_reverb_mix > 0.0f)
         mixed = engines::detail::apply_reverb(mixed, sr, p.master_reverb_mix, p.master_reverb_room, 0.5f, 1.0f);
     analysis::normalize_lufs(mixed, sr, -14.0);
@@ -319,7 +337,7 @@ inline juce::AudioBuffer<float> prepare_b(const juce::AudioBuffer<float>& src, d
     if (p.highpass_b_hz > 0.0f)
         bb = engines::detail::apply_iir_filter(
             bb, juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, (float) p.highpass_b_hz));
-    bb = align_in(bb, sr, t.stretch_b, t.delta_b, crop, at);
+    bb = align_in(bb, sr, t.stretch_b, t.delta_b + master_semis(p), crop, at);
     bb.applyGain(gain * t.gain_lin_b);
     return bb;
 }
@@ -420,7 +438,7 @@ mashup(const separators::NativeStems& a,
     // its span (both tracks start at 0 here).
     const auto crop = p.analysis_a ? mashup_detail::overlay_crop(p, *p.analysis_a, stretch_a, sr)
                                    : mashup_detail::Crop {};
-    auto align = [sr, &crop](const juce::AudioBuffer<float>& src, double ratio, int semis) {
+    auto align = [sr, &crop](const juce::AudioBuffer<float>& src, double ratio, double semis) {
         return mashup_detail::align_in(src, sr, ratio, semis, crop, 0);
     };
 
@@ -436,7 +454,7 @@ mashup(const separators::NativeStems& a,
             const auto& src = mashup_detail::get_stem(a, name);
             const float gain_a = mashup_detail::lookup_gain(p.stem_gains_a, name);
             if (gain_a > 0.0f && src.getNumSamples() > 0) {
-                auto ba = align(src, stretch_a, delta_a);
+                auto ba = align(src, stretch_a, delta_a + mashup_detail::master_semis(p));
                 ba.applyGain(gain_a);
                 all_processed.push_back(std::move(ba));
             }
@@ -455,7 +473,7 @@ mashup(const separators::NativeStems& a,
                         juce::dsp::IIR::Coefficients<float>::makeHighPass(
                             sr, (float) p.highpass_b_hz));
                 }
-                bb = align(bb, stretch_b, delta_b);
+                bb = align(bb, stretch_b, delta_b + mashup_detail::master_semis(p));
                 bb.applyGain(gain_b * gain_lin_b);
                 all_processed.push_back(std::move(bb));
             }
@@ -491,12 +509,7 @@ mashup(const separators::NativeStems& a,
     mashup_detail::crop_output(mixed, crop);
     result.preview_start_sec = crop.on ? (double) crop.from / sr : 0.0;
 
-    // 6. Master pitch offset
-    if (std::abs(p.master_pitch_offset_semi) > 1e-3f) {
-        TimePitchStretcher ps((int) sr, mixed.getNumChannels());
-        ps.setPitchSemitones((double) p.master_pitch_offset_semi);
-        mixed = ps.process(mixed);
-    }
+    // 6. Master pitch offset: in each stem's stretch pass above (37-02).
 
     // 7. Master reverb
     if (p.master_reverb_mix > 0.0f) {

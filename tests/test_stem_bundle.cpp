@@ -254,7 +254,7 @@ TEST_CASE("EX-01: the bundle writer pads, names and formats every file", "[EX-01
         CHECK(rd->lengthInSamples == (juce::int64) (3.0 * kSr));
         CHECK(rd->bitsPerSample == 16);
         CHECK(rd->sampleRate == kSr);
-        CHECK(rd->metadataValues.getValue("bwavTimeReference", "x") == "0");
+        CHECK(rd->metadataValues.getValue(juce::WavAudioFormat::bwavTimeReference, "x") == "0");
         CHECK(rd->metadataValues.getValue("NumCuePoints", "0") == "1");
     }
     // No temp folder left behind.

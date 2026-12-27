@@ -212,38 +212,46 @@ structured_remix(const separators::NativeStems& stems, double sr,
         return chopped_and_screwed(stems, sr, p);
 
     // 3. Assemble arrangement
-    juce::AudioBuffer<float> output(mix.getNumChannels(), 0);
     samples::ArrangementMap arrangement;   // source → output times (R-27)
 
     const auto plan = plan_arrangement(preset.structure, song, sections, user_cues);
-    for (size_t si = 0; si < plan.size(); ++si) {
-        const auto& slot = preset.structure.arrangement[si];
-        const int start_bar   = plan[si].start_bar;
-        const int length_bars = plan[si].length_bars;
+    // The slots of `src` in plan order; markers and the source → output map
+    // are filled when given (the mix pass).
+    auto assemble = [&](const juce::AudioBuffer<float>& src, std::vector<wav::Marker>* mk,
+                        samples::ArrangementMap* am) {
+        juce::AudioBuffer<float> out(src.getNumChannels(), 0);
+        for (size_t si = 0; si < plan.size(); ++si) {
+            const auto& slot = preset.structure.arrangement[si];
+            const int start_bar   = plan[si].start_bar;
+            const int length_bars = plan[si].length_bars;
 
-        int src_start = 0, end_bar = 0;
-        auto section = detail_structured::extract_bars(mix, sr, song,
-                                                       start_bar, length_bars,
-                                                       &src_start, &end_bar);
-        if (section.getNumSamples() == 0) continue;
+            int src_start = 0, end_bar = 0;
+            auto section = detail_structured::extract_bars(src, sr, song,
+                                                           start_bar, length_bars,
+                                                           &src_start, &end_bar);
+            if (section.getNumSamples() == 0) continue;
 
-        detail_structured::apply_section_layer(section, slot.layer);
+            detail_structured::apply_section_layer(section, slot.layer);
 
-        // One marker per placed slot (EX-03), named after its anchor.
-        if (markers) {
-            std::string name = slot.source_anchor;
-            if (name.rfind("cue:", 0) == 0) name = name.substr(4);
-            markers->push_back({ name, (long long) output.getNumSamples() });
-        }
+            // One marker per placed slot (EX-03), named after its anchor.
+            if (mk) {
+                std::string name = slot.source_anchor;
+                if (name.rfind("cue:", 0) == 0) name = name.substr(4);
+                mk->push_back({ name, (long long) out.getNumSamples() });
+            }
 
-        // Loop slot.loop_count times
-        const int loops = std::max(1, slot.loop_count);
-        for (int lp = 0; lp < loops; ++lp) {
-            detail_structured::append_buffer(output, section);
-            arrangement.append(song, std::clamp(start_bar, 0, song.num_bars - 1), end_bar,
+            // Loop slot.loop_count times
+            const int loops = std::max(1, slot.loop_count);
+            for (int lp = 0; lp < loops; ++lp) {
+                detail_structured::append_buffer(out, section);
+                if (am)
+                    am->append(song, std::clamp(start_bar, 0, song.num_bars - 1), end_bar,
                                src_start / sr, section.getNumSamples() / sr);
+            }
         }
-    }
+        return out;
+    };
+    auto output = assemble(mix, markers, &arrangement);
 
     if (output.getNumSamples() == 0) {
         if (markers) markers->clear();
@@ -251,6 +259,7 @@ structured_remix(const separators::NativeStems& stems, double sr,
     }
 
     // 3b. Apply samples from user library
+    juce::AudioBuffer<float> samples_part;
     if (!preset.structure.samples.empty()) {
         samples::SampleLibrary lib;
         lib.scan(samples::SampleLibrary::user_sample_dir(), fmt);
@@ -305,19 +314,27 @@ structured_remix(const separators::NativeStems& stems, double sr,
 
         juce::Logger::writeToLog("[SampleEngine] applying "
             + juce::String((int)placements.size()) + " samples");
-        samples::apply_samples(output, sr, bpm, song, placements, fmt);
+        // Into their own buffer first: the global stretch below takes it as
+        // one more part (37-02). Adding it to the output is the same float sum.
+        samples_part.setSize(output.getNumChannels(), output.getNumSamples());
+        samples_part.clear();
+        samples::apply_samples(samples_part, sr, bpm, song, placements, fmt);
+        for (int c = 0; c < output.getNumChannels(); ++c)
+            output.addFrom(c, 0, samples_part, c, 0, output.getNumSamples());
     }
 
     // 4. Global time-stretch + pitch-shift
     if (std::abs(p.tempo_factor - 1.0f) > 1e-3f
         || std::abs(p.pitch_shift_semi) > 1e-3f)
     {
-        TimePitchStretcher tps((int) sr, output.getNumChannels());
-        tps.setTimeRatio(1.0 / (double) p.tempo_factor);
-        if (std::abs(p.pitch_shift_semi) > 1e-3f)
-            tps.setPitchSemitones((double) p.pitch_shift_semi);
+        // Each stem's slots stretched alone, then the samples (37-02): a stem
+        // render then adds up to the mix.
+        std::vector<juce::AudioBuffer<float>> parts;
+        for (const auto& part : detail::stem_parts_equal(stems))
+            parts.push_back(assemble(part, nullptr, nullptr));
+        if (samples_part.getNumSamples() > 0) parts.push_back(std::move(samples_part));
         const double pre_len = (double) std::max(1, output.getNumSamples());
-        output = tps.process(output);
+        output = detail::stretch_parts_sum(parts, sr, 1.0 / (double) p.tempo_factor, (double) p.pitch_shift_semi);
         if (markers)   // the stretch moves the slot starts with it
             for (auto& m : *markers)
                 m.sample = std::llround((double) m.sample * output.getNumSamples() / pre_len);

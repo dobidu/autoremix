@@ -18,8 +18,11 @@
 // has rate<1 = slower. So C++ engines invert: setTimeRatio(1.0 / tempo_factor).
 
 #include <algorithm>
+#include <array>
+#include <climits>
 #include <cmath>
 #include <memory>
+#include <span>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
@@ -52,6 +55,65 @@ mix_stems_equal(const separators::NativeStems& s)
     };
     const std::array<float, 4> w = { 0.25f, 0.25f, 0.25f, 0.25f };
     return mix_weighted(arr, w);
+}
+
+/** The four terms of mix_stems_equal, one buffer each (the mix's channels and
+ *  length): their sum is the mix. */
+inline std::array<juce::AudioBuffer<float>, 4>
+stem_parts_equal(const separators::NativeStems& s)
+{
+    const std::array<const juce::AudioBuffer<float>*, 4> arr = {
+        &s.vocals, &s.drums, &s.bass, &s.other
+    };
+    int ch = 0, n = INT_MAX;
+    for (const auto* b : arr)
+        if (b->getNumChannels() > 0 && b->getNumSamples() > 0) {
+            ch = std::max(ch, b->getNumChannels());
+            n  = std::min(n, b->getNumSamples());
+        }
+    std::array<juce::AudioBuffer<float>, 4> parts;
+    if (ch == 0) return parts;
+    for (size_t k = 0; k < 4; ++k) {
+        parts[k].setSize(ch, n);
+        parts[k].clear();
+        const auto* b = arr[k];
+        if (b->getNumChannels() == 0 || b->getNumSamples() == 0) continue;
+        for (int c = 0; c < ch; ++c)
+            parts[k].addFrom(c, 0, *b, b->getNumChannels() == 1 ? 0 : std::min(c, b->getNumChannels() - 1), 0, n, 0.25f);
+    }
+    return parts;
+}
+
+/** Stretches + shifts each part alone and sums them (plan 37-02). The
+ *  stretcher's phase and timing follow its input, so stretching the stems
+ *  apart is what lets a stem render add up to the mix; a silent part is
+ *  skipped. Every part comes out round(n · ratio) samples long. */
+inline juce::AudioBuffer<float>
+stretch_parts_sum(std::span<const juce::AudioBuffer<float>> parts, double sr, double time_ratio, double semis)
+{
+    int ch = 0, n = 0;
+    for (const auto& b : parts) { ch = std::max(ch, b.getNumChannels()); n = std::max(n, b.getNumSamples()); }
+    const int len = std::max(1, (int) std::llround(n * time_ratio));
+    juce::AudioBuffer<float> out(std::max(1, ch), len);
+    out.clear();
+    for (const auto& b : parts) {
+        if (b.getNumSamples() == 0 || b.getMagnitude(0, b.getNumSamples()) == 0.0f) continue;
+        TimePitchStretcher s((int) sr, b.getNumChannels());
+        s.setTimeRatio(time_ratio);
+        if (std::abs(semis) > 1e-3) s.setPitchSemitones(semis);
+        const auto st = s.process(b);
+        for (int c = 0; c < out.getNumChannels(); ++c)
+            out.addFrom(c, 0, st, std::min(c, st.getNumChannels() - 1), 0, std::min(len, st.getNumSamples()));
+    }
+    return out;
+}
+
+/** mix_stems_equal, each stem stretched + shifted alone (plan 37-02). */
+inline juce::AudioBuffer<float>
+stretch_stems_mix(const separators::NativeStems& s, double sr, double time_ratio, double semis)
+{
+    const auto parts = stem_parts_equal(s);
+    return stretch_parts_sum(parts, sr, time_ratio, semis);
 }
 
 inline juce::AudioBuffer<float>
@@ -169,14 +231,8 @@ chopped_and_screwed(const separators::NativeStems& stems, double sr,
 
     const double source_bpm = analysis::detect_bpm(buf, sr);
 
-    // 1. Time-stretch + pitch-shift combined (one RubberBand pass)
-    {
-        TimePitchStretcher s((int) sr, buf.getNumChannels());
-        s.setTimeRatio(1.0 / (double) p.tempo_factor);
-        if (std::abs(p.pitch_shift_semi) > 1e-3f)
-            s.setPitchSemitones((double) p.pitch_shift_semi);
-        buf = s.process(buf);
-    }
+    // 1. Time-stretch + pitch-shift combined (one RubberBand pass per stem, 37-02)
+    buf = detail::stretch_stems_mix(stems, sr, 1.0 / (double) p.tempo_factor, (double) p.pitch_shift_semi);
     // 2. High-pass: pitch-down accumulates sub-mud; scale cutoff with depth
     if (p.pitch_shift_semi < -1.0f) {
         const float cutoff = 60.0f + std::abs(p.pitch_shift_semi) * 4.0f;
@@ -210,17 +266,10 @@ inline juce::AudioBuffer<float>
 slowed_reverb(const separators::NativeStems& stems, double sr,
               const RemixParams& p)
 {
-    auto buf = detail::mix_stems_equal(stems);
-    if (buf.getNumSamples() == 0) return buf;
+    if (detail::mix_stems_equal(stems).getNumSamples() == 0) return {};
 
-    // 1. Time-stretch + pitch-shift combined (one RubberBand pass)
-    {
-        TimePitchStretcher s((int) sr, buf.getNumChannels());
-        s.setTimeRatio(1.0 / (double) p.tempo_factor);
-        if (std::abs(p.pitch_shift_semi) > 1e-3f)
-            s.setPitchSemitones((double) p.pitch_shift_semi);
-        buf = s.process(buf);
-    }
+    // 1. Time-stretch + pitch-shift combined (one RubberBand pass per stem, 37-02)
+    auto buf = detail::stretch_stems_mix(stems, sr, 1.0 / (double) p.tempo_factor, (double) p.pitch_shift_semi);
     // 2. Restore presence lost to time-stretch (scales with slowdown depth)
     const float presence_db = std::max(0.0f, (1.0f - p.tempo_factor) * 8.0f);
     if (presence_db > 0.1f) {

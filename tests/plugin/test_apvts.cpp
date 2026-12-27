@@ -228,3 +228,135 @@ TEST_CASE("Editor: a new instance starts on the first preset; selecting one is o
     CHECK_THAT(plain(s, P::id::pitch_semi), WithinAbs(other_pitch, 1e-4));   // ctx died with the first editor
     ed.reset();
 }
+
+// ── Plan 36-04: suggestion settings as host parameters ───────────────────────
+
+TEST_CASE("SG: the suggestion rows are host parameters with today's defaults", "[params][SG]")
+{
+    ensure_gui();
+    AutoRemixAudioProcessor proc;
+    auto& s = proc.getValueTreeState();
+    auto choice = [&](const char* id) {
+        auto* c = dynamic_cast<juce::AudioParameterChoice*>(s.getParameter(id));
+        INFO(id);
+        REQUIRE(c != nullptr);
+        return c;
+    };
+    CHECK(choice(P::id::mash_mode)->choices.size() == 2);
+    CHECK(choice(P::id::mash_arrangement)->choices.size() == 5);
+    CHECK(choice(P::id::mash_transition)->choices.size() == 5);
+    CHECK(choice(P::id::mash_curve)->choices.size() == 4);
+    CHECK(choice(P::id::chop_mode)->choices.size() == P::kNumChopModes);
+    for (const char* id : { P::id::mash_mode, P::id::mash_arrangement, P::id::mash_transition, P::id::mash_curve })
+        CHECK(choice(id)->getIndex() == 0);
+    auto* bars = dynamic_cast<juce::AudioParameterFloat*>(s.getParameter(P::id::mash_transition_bars));
+    REQUIRE(bars != nullptr);
+    CHECK(bars->range.start == 0.0f);
+    CHECK(bars->range.end == 32.0f);
+    CHECK(bars->get() == 0.0f);
+    for (const char* id : { P::id::mash_auto_tempo, P::id::mash_auto_key, P::id::mash_auto_gain,
+                            P::id::mash_phrase_lock, P::id::mash_riser, P::id::mash_swap_ab }) {
+        INFO(id);
+        auto* b = dynamic_cast<juce::AudioParameterBool*>(s.getParameter(id));
+        REQUIRE(b != nullptr);
+        CHECK_FALSE(b->get());
+    }
+
+    // Defaults give today's mashup.
+    autoremix::MashupParams m, today;
+    P::fill_mashup(s, m);
+    CHECK(m.mode == today.mode);
+    CHECK(m.arrangement == today.arrangement);
+    CHECK(m.transition_type == today.transition_type);
+    CHECK(m.crossfade_curve == today.crossfade_curve);
+    CHECK(m.transition_bars == today.transition_bars);
+    CHECK(m.auto_tempo_ratio == today.auto_tempo_ratio);
+    CHECK(m.auto_key_shift == today.auto_key_shift);
+    CHECK(m.auto_gain_match == today.auto_gain_match);
+    CHECK(m.phrase_lock == today.phrase_lock);
+    CHECK(m.add_riser == today.add_riser);
+    CHECK(m.swap_ab == today.swap_ab);
+}
+
+TEST_CASE("SG: a state saved before the suggestion rows restores their defaults", "[params][SG]")
+{
+    ensure_gui();
+    AutoRemixAudioProcessor old_build;
+    juce::MemoryBlock blob;
+    old_build.getStateInformation(blob);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(blob.getData(), (int) blob.getSize());
+    REQUIRE(xml != nullptr);
+    auto tree = juce::ValueTree::fromXml(*xml);
+    for (int i = tree.getNumChildren(); --i >= 0;) {       // drop every row this plan adds
+        const auto id = tree.getChild(i).getProperty("id").toString();
+        if (id.startsWith("mash_") && !id.startsWith("mash_gain") && id != "mash_bpm_mod" && id != "mash_pitch"
+            && !id.startsWith("mash_reverb") && id != "mash_hpf_b_hz")
+            tree.removeChild(i, nullptr);
+    }
+    juce::MemoryBlock stripped;
+    juce::AudioProcessor::copyXmlToBinary(*tree.createXml(), stripped);
+
+    AutoRemixAudioProcessor proc;
+    set_plain(proc.getValueTreeState(), P::id::mash_mode, 1.0f);
+    set_plain(proc.getValueTreeState(), P::id::mash_swap_ab, 1.0f);
+    proc.setStateInformation(stripped.getData(), (int) stripped.getSize());
+    CHECK(plain(proc.getValueTreeState(), P::id::mash_mode) == 0.0f);
+    CHECK(plain(proc.getValueTreeState(), P::id::mash_swap_ab) == 0.0f);
+}
+
+TEST_CASE("SG: Apply writes a suggestion in one undo step", "[params][SG]")
+{
+    ensure_gui();
+    AutoRemixAudioProcessor proc;
+    auto& s = proc.getValueTreeState();
+    auto& undo = proc.getUndoManager();
+
+    autoremix::dsp::suggestions::Settings st;
+    st.mode = "transition";
+    st.arrangement = "breakdown_to_drop";
+    st.transition_type = "echo_out";
+    st.crossfade_curve = "s_curve";
+    st.transition_bars = 8;
+    st.auto_tempo = st.auto_key = st.auto_gain = true;
+    st.phrase_lock = true;
+    st.riser = true;
+    st.swap_ab = true;
+    st.gains_a = { 0.0f, 1.0f, 1.0f, 0.0f };
+    st.gains_b = { 1.0f, 0.0f, 0.0f, 1.0f };
+
+    undo.beginNewTransaction("Apply suggestion");
+    P::apply_suggestion(s, st);
+    pump(300);
+    undo.beginNewTransaction();
+
+    autoremix::MashupParams m;
+    P::fill_mashup(s, m);
+    CHECK(m.mode == "transition");
+    CHECK(m.arrangement == "breakdown_to_drop");
+    CHECK(m.transition_type == "echo_out");
+    CHECK(m.crossfade_curve == "s_curve");
+    CHECK(m.transition_bars == 8);
+    CHECK(m.auto_tempo_ratio);
+    CHECK(m.auto_key_shift);
+    CHECK(m.auto_gain_match);
+    CHECK(m.phrase_lock);
+    CHECK(m.add_riser);
+    CHECK(m.swap_ab);
+    CHECK(m.stem_gains_a["vocals"] == 0.0f);
+    CHECK(m.stem_gains_a["drums"] == 1.0f);
+    CHECK(m.stem_gains_b["vocals"] == 1.0f);
+    CHECK(m.stem_gains_b["bass"] == 0.0f);
+
+    REQUIRE(undo.undo());                                  // one step restores every row
+    pump(300);
+    autoremix::MashupParams back, today;
+    P::fill_mashup(s, back);
+    CHECK(back.mode == today.mode);
+    CHECK(back.arrangement == today.arrangement);
+    CHECK(back.transition_type == today.transition_type);
+    CHECK(back.transition_bars == 0);
+    CHECK_FALSE(back.auto_tempo_ratio);
+    CHECK_FALSE(back.swap_ab);
+    CHECK(back.stem_gains_a["vocals"] == 1.0f);
+    CHECK(back.stem_gains_b["drums"] == 1.0f);
+}

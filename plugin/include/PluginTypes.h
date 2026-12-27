@@ -83,6 +83,10 @@ struct MashupParams {
     // phrase lock of the overlay.
     std::string arrangement = "none";
     bool        phrase_lock = false;
+    // Plan 36-04: B's vocal over A's music (the tracks swap before the
+    // engine), and the transition-only preview (window ±8 bars, EX-06).
+    bool        swap_ab = false;
+    bool        preview = false;
 };
 
 // --- Mashup preset metadata ---
@@ -111,6 +115,8 @@ struct MashupResult {
     float       target_bpm = 0.0f;
     std::string target_key;
     float       length_sec = 0.0f;
+    std::string note;                   // engine note (fallbacks, swapped tracks)
+    float       preview_start_sec = 0.0f;   // where a preview starts in the full render
 };
 
 // --- Preset metadata ---

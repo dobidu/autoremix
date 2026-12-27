@@ -3,6 +3,7 @@
 // Message thread only, except where noted.
 
 #include "PluginTypes.h"
+#include "dsp/NativeSuggestions.h"
 #include "params/ParamSpec.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -120,6 +121,14 @@ inline void apply_mashup_template(juce::AudioProcessorValueTreeState& s, const a
         set_plain(s, id::mash_gain_a[i], a != t.stem_gains_a.end() ? a->second : 0.0f);
         set_plain(s, id::mash_gain_b[i], b != t.stem_gains_b.end() ? b->second : 0.0f);
     }
+}
+
+/** Writes a suggestion's settings (plan 36-04). The caller opens the undo
+ *  transaction. */
+inline void apply_suggestion(juce::AudioProcessorValueTreeState& s,
+                             const autoremix::dsp::suggestions::Settings& st)
+{
+    (void) s; (void) st;
 }
 
 /** Copies the mashup knobs and gains into `m`. */

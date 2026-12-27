@@ -357,3 +357,78 @@ TEST_CASE("34-04: render_remix places a structured slot on the cached drop", "[r
     INFO("length " << out.getNumSamples() / sr << " s, drop " << 12 * bar << " s");
     CHECK(std::abs(out.getNumSamples() / sr - 12 * bar) < 0.05);
 }
+
+TEST_CASE("SG-03: swap_ab puts B's vocal over A's music", "[mashup][SG-03]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("swap");
+    const double sr = 44100.0;
+
+    auto analysis = [](int bars) {
+        an::TrackAnalysis a;
+        const double bar = 2.0;                      // 120 BPM
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = 120.0;
+        a.key = "C";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2;
+        s1.label = "verse"; s1.start_bar = 0; s1.end_bar = 8;
+        s2.label = "drop";  s2.start_bar = 8; s2.end_bar = bars;
+        a.sections = { s1, s2 };
+        return a;
+    };
+    const auto ta = analysis(16), tb = analysis(24);
+    auto make = [&](const juce::String& tag, double seconds, double vocal_hz) {
+        autoremix::StemPaths sp;
+        const auto vocals = dir.getChildFile(tag + "_vocals.wav");
+        const auto drums  = dir.getChildFile(tag + "_drums.wav");
+        const auto quiet  = dir.getChildFile(tag + "_silent.wav");
+        REQUIRE(write_wav(vocals, sine(vocal_hz, seconds, sr, 0.3f), sr));
+        REQUIRE(write_wav(drums, drum_pattern(120.0, seconds, sr), sr));
+        REQUIRE(write_wav(quiet, silence(seconds, sr), sr));
+        sp.vocals = vocals.getFullPathName().toStdString();
+        sp.drums  = drums.getFullPathName().toStdString();
+        sp.bass = sp.other = quiet.getFullPathName().toStdString();
+        sp.valid = true;
+        sp.source_hash = std::string(tag.toStdString()) + "_hash";
+        return sp;
+    };
+    const auto sa = make("a", ta.duration_sec, 440.0), sb = make("b", tb.duration_sec, 880.0);
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.arrangement = "vocal_over_instrumental";
+    autoremix::jobs::CancelToken cancel;
+
+    auto vocal_db = [&](const autoremix::MashupResult& r, double hz) {
+        const auto [out, out_sr] = read_wav(fmt, juce::File(juce::String(r.output_path.string())));
+        return std::pair { 10.0 * std::log10(tone_power(out, out_sr, hz, 4.0, 20.0) + 1e-30),
+                           out.getNumSamples() / out_sr };
+    };
+
+    const auto plain_run = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(plain_run.error_message);
+    REQUIRE(plain_run.success);
+    const auto [a440, a_len] = vocal_db(plain_run, 440.0);
+    const auto [a880, a_len2] = vocal_db(plain_run, 880.0);
+    CHECK(a440 > a880 + 20.0);                       // A's vocal
+    CHECK(std::abs(a_len - ta.duration_sec) < 0.1);
+
+    p.swap_ab = true;
+    const auto swapped = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(swapped.error_message);
+    REQUIRE(swapped.success);
+    const auto [b440, b_len] = vocal_db(swapped, 440.0);
+    const auto [b880, b_len2] = vocal_db(swapped, 880.0);
+    CHECK(b880 > b440 + 20.0);                       // B's vocal
+    CHECK(std::abs(b_len - tb.duration_sec) < 0.1);  // on B's timeline
+    CHECK(juce::String(swapped.note).contains("B's vocal"));
+    (void) a_len2; (void) b_len2;
+}

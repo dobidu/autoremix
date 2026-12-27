@@ -69,6 +69,9 @@ struct MashupParams {
     std::string arrangement = "none";
     bool        phrase_lock = false;
     std::vector<analysis::CuePoint> cues_a, cues_b;   // user cues (phrase lock anchors)
+    // Plan 36-04 (EX-06): render only the window ±preview_bars of A's bars.
+    bool        preview      = false;
+    int         preview_bars = 8;
 };
 
 struct MashupResult {
@@ -92,6 +95,7 @@ struct MashupResult {
     int         transition_bars      = 0;
     double      b_offset_sec         = 0.0;
     std::string note;                      // arrangement fallbacks / why nothing was rendered
+    double      preview_start_sec = 0.0;   // preview: its start in the full render's timeline
 };
 
 namespace mashup_detail {

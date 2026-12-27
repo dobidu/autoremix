@@ -46,6 +46,18 @@ inline constexpr std::array<const char*, 4> mash_gain_a {
     "mash_gain_a_vocals", "mash_gain_a_drums", "mash_gain_a_bass", "mash_gain_a_other" };
 inline constexpr std::array<const char*, 4> mash_gain_b {
     "mash_gain_b_vocals", "mash_gain_b_drums", "mash_gain_b_bass", "mash_gain_b_other" };
+// Plan 36-04: what a suggestion's Apply sets.
+inline constexpr const char* mash_mode            = "mash_mode";
+inline constexpr const char* mash_arrangement     = "mash_arrangement";
+inline constexpr const char* mash_transition      = "mash_transition";
+inline constexpr const char* mash_curve           = "mash_curve";
+inline constexpr const char* mash_transition_bars = "mash_transition_bars";
+inline constexpr const char* mash_auto_tempo      = "mash_auto_tempo";
+inline constexpr const char* mash_auto_key        = "mash_auto_key";
+inline constexpr const char* mash_auto_gain       = "mash_auto_gain";
+inline constexpr const char* mash_phrase_lock     = "mash_phrase_lock";
+inline constexpr const char* mash_riser           = "mash_riser";
+inline constexpr const char* mash_swap_ab         = "mash_swap_ab";
 } // namespace id
 
 // ── Table ────────────────────────────────────────────────────────────────────

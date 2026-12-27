@@ -841,7 +841,7 @@ void AutoRemixAudioProcessorEditor::installScreen(ScreenId id, bool animate)
                  const std::filesystem::path& out, const autoremix::jobs::CancelToken& token) {
                     // The default cache is the on-disk analysis cache: structured
                     // styles anchor slots on its sections and cues (36-03).
-                    return autoremix::jobs::render_remix(*fmt, presets, stems, params, out, token, {}, cues);
+                    return autoremix::jobs::render_remix(*fmt, presets, stems, params, out, token, autoremix::session::AnalysisCache(), cues);
                 }
             );
             newScreen.reset(s);

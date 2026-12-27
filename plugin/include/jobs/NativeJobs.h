@@ -205,7 +205,7 @@ using DecodeFn = std::function<std::pair<juce::AudioBuffer<float>, double>(const
  *  tests; by default the file is read with `fmt`. */
 inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const juce::String& path,
                                            const CancelToken& cancel,
-                                           autoremix::session::AnalysisCache cache = {},
+                                           autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache(),
                                            DecodeFn decode = {})
 {
     namespace an = autoremix::dsp::analysis;
@@ -238,7 +238,7 @@ inline CachedAnalysis analyze_track_cached(juce::AudioFormatManager& fmt, const 
  *  there is nothing to refine (no hash, no cached analysis, unreadable stems). */
 inline std::shared_ptr<const autoremix::dsp::analysis::TrackAnalysis>
 refine_cached_analysis(juce::AudioFormatManager& fmt, const autoremix::StemPaths& stems,
-                       const CancelToken& cancel, autoremix::session::AnalysisCache cache = {})
+                       const CancelToken& cancel, autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache())
 {
     namespace an = autoremix::dsp::analysis;
     if (!stems.valid || stems.source_hash.empty()) return nullptr;
@@ -377,7 +377,7 @@ inline autoremix::StemPaths separate_cached(juce::AudioFormatManager& fmt,
                                             const std::string& sep_id,
                                             const CancelToken& cancel,
                                             const JobEvents& ev,
-                                            autoremix::session::StemCache cache = {},
+                                            autoremix::session::StemCache cache = autoremix::session::StemCache(),
                                             const DemucsStep& demucs = {})
 {
     const auto stamp = autoremix::session::stamp_file(juce::File(in.string()),
@@ -413,7 +413,7 @@ render_remix(juce::AudioFormatManager& fmt,
              const autoremix::RemixParams& params,
              const std::filesystem::path& out_path,
              const CancelToken& cancel,
-             autoremix::session::AnalysisCache cache = {},
+             autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache(),
              std::vector<autoremix::dsp::analysis::CuePoint> user_cues = {})
 {
     autoremix::ProcessResult result;
@@ -461,7 +461,7 @@ run_mashup(juce::AudioFormatManager& fmt,
            const autoremix::StemPaths& stems_b_paths,
            const autoremix::MashupParams& params,
            const CancelToken& cancel,
-           autoremix::session::AnalysisCache cache = {})
+           autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache())
 {
     autoremix::MashupResult result;
     double sr_a = 0.0, sr_b = 0.0;

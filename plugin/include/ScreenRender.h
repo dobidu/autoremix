@@ -8,6 +8,29 @@
 #include "PluginTypes.h"
 #include "params/ParamLayout.h"
 
+/** Where "Save" proposes and writes the rendered file. */
+namespace save_target {
+
+/** The file the save dialog starts on. */
+inline juce::File initial_file(const juce::File& rendered, const juce::File& music_dir)
+{
+    // A folder as the initial file puts its name ("Music") in the name field.
+    const auto name = rendered.getFileName().isNotEmpty() ? rendered.getFileName() : juce::String("remix.wav");
+    return music_dir.getChildFile(name);
+}
+
+/** The file to write for what the dialog returned. */
+inline juce::File resolve(const juce::File& chosen, const juce::File& rendered)
+{
+    if (chosen.isDirectory())
+        return chosen.getChildFile(rendered.getFileName().isNotEmpty() ? rendered.getFileName()
+                                                                        : juce::String("remix.wav"));
+    if (!chosen.hasFileExtension("wav")) return chosen.withFileExtension("wav");
+    return chosen;
+}
+
+} // namespace save_target
+
 class ScreenRender : public ScreenBase,
                      public juce::Timer,
                      public juce::ChangeListener
@@ -548,15 +571,17 @@ private:
 
     void saveOutput()
     {
+        const juce::File rendered(ctx_.output_path);
         chooser_ = std::make_unique<juce::FileChooser>(
             "Save remix as...",
-            juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+            save_target::initial_file(rendered, juce::File::getSpecialLocation(juce::File::userMusicDirectory)),
             "*.wav");
         chooser_->launchAsync(
-            juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
-                auto dest = fc.getResult();
-                if (dest.getFullPathName().isEmpty()) return;
+            juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                | juce::FileBrowserComponent::warnAboutOverwriting,
+            [this, rendered](const juce::FileChooser& fc) {
+                if (fc.getResult().getFullPathName().isEmpty()) return;
+                const auto dest = save_target::resolve(fc.getResult(), rendered);
                 juce::File src(ctx_.output_path);
                 if (!src.existsAsFile()) {
                     if (ctx_.set_status) ctx_.set_status("Save failed: source file missing");

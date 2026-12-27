@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include "ScreenBase.h"
+#include "SeparatorPicker.h"
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
 #include "params/ParamOverrides.h"
@@ -19,7 +20,8 @@ public:
           vocals_thumb_(512, format_manager_, thumbnail_cache_),
           drums_thumb_ (512, format_manager_, thumbnail_cache_),
           bass_thumb_  (512, format_manager_, thumbnail_cache_),
-          other_thumb_ (512, format_manager_, thumbnail_cache_)
+          other_thumb_ (512, format_manager_, thumbnail_cache_),
+          separator_picker_(ctx)
     {
         format_manager_.registerBasicFormats();
         vocals_thumb_.addChangeListener(this);
@@ -45,6 +47,19 @@ public:
         mashup_btn_.onClick = [this] {
             if (ctx_.start_mashup_flow) ctx_.start_mashup_flow();
         };
+
+        // Separate again with another method; the stem cache makes going back
+        // to a method used before instant.
+        addAndMakeVisible(separator_picker_);
+        separator_picker_.onChange = [this] { updateSeparateAgain(); };
+        addAndMakeVisible(separate_again_btn_);
+        separate_again_btn_.setButtonText("Separate again");
+        separate_again_btn_.setComponentID("ghost");
+        separate_again_btn_.setTooltip("Split the song again with the method on the left");
+        separate_again_btn_.onClick = [this] {
+            ctx_.mashup_mode_separating = false;
+            ctx_.navigate(ScreenId::Separating);
+        };
     }
 
     ~ScreenStemsReady() override
@@ -58,6 +73,9 @@ public:
 
     void onEnter() override
     {
+        separator_picker_.refresh();
+        if (!ctx_.stems.separator_id.empty()) separator_picker_.select_id(ctx_.stems.separator_id);
+        updateSeparateAgain();
         if (ctx_.stems.valid) {
             auto loadThumb = [](juce::AudioThumbnail& thumb, const std::filesystem::path& p) {
                 juce::File f(juce::String(p.string()));
@@ -139,6 +157,11 @@ public:
         g.setFont(AR::font(AR::FontRole::section_label));
         g.setColour(juce::Colour(AR::COMMENT));
         g.drawText("STEMS", headerRow.reduced(16, 0), juce::Justification::centredLeft);
+        if (!ctx_.stems.separator_id.empty()) {
+            g.setFont(AR::font(AR::FontRole::mono_label));
+            g.drawText("separated with " + separator_picker_.name_of(ctx_.stems.separator_id),
+                       headerRow.reduced(16, 0).withTrimmedLeft(70).withWidth(300), juce::Justification::centredLeft);
+        }
 
         for (int i = 0; i < 4; ++i)
             paintRowBackground(g, b.removeFromTop(ROW_H), i);
@@ -148,7 +171,10 @@ public:
     {
         auto b = getLocalBounds();
         auto actionBar = b.removeFromBottom(72);
-        b.removeFromTop(40);
+        auto header = b.removeFromTop(40).reduced(16, 6);
+        separate_again_btn_.setBounds(header.removeFromRight(140));
+        header.removeFromRight(8);
+        separator_picker_.setBounds(header.removeFromRight(330));
 
         for (int i = 0; i < 4; ++i)
             layoutRow(b.removeFromTop(ROW_H), i);
@@ -358,6 +384,15 @@ private:
     juce::TextButton back_btn_;
     juce::TextButton next_btn_;
     juce::TextButton mashup_btn_;
+    SeparatorPicker  separator_picker_;
+    juce::TextButton separate_again_btn_;
+
+    /** Enabled when the picked method is not the one that made the stems. */
+    void updateSeparateAgain()
+    {
+        const auto picked = separator_picker_.selected_id();
+        separate_again_btn_.setEnabled(!picked.empty() && picked != ctx_.stems.separator_id);
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenStemsReady)
 };

@@ -69,7 +69,7 @@ Standalone is the `Standalone/` folder; keep its files together.
 **Runtime requirements.** Linux: x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or
 later), ALSA, and `libcurl4` for the model download. macOS: 12 or newer. Windows: 10 or newer, x64.
 
-The first time you pick **Demucs (ML)**, the plugin downloads the htdemucs model (about 353 MB).
+The first time you pick **Demucs ML**, the plugin downloads the htdemucs model (about 353 MB).
 It checks the SHA-256 and caches the model. See [Stem separators and GPU](#stem-separators-and-gpu).
 
 ---
@@ -86,6 +86,7 @@ stateDiagram-v2
     Empty --> Separating: Prepare Stems
     Separating --> StemsReady: done
     Separating --> Empty: cancel / error
+    StemsReady --> Separating: Separate again (other method)
     StemsReady --> ModeParams: Remix
     StemsReady --> Separating: Mashup (pick track B)
     Separating --> Mashup: track B done
@@ -110,14 +111,14 @@ Drag an audio file onto the window, or click **Load File**. Supported: WAV, AIFF
 
 AutoRemix analyses the file in the background. It shows the waveform, BPM and key;
 a value it can't detect shows as `--`. **Prepare Stems >** turns on once the analysis is done.
-Pick a separator in the header, then click it. The analysis also finds the beats, bar 1 and the meter
+Pick the separation method next to it (**Fast split (FFT)** or **Demucs ML (higher quality)**), then click it. The analysis also finds the beats, bar 1 and the meter
 (3 or 4 beats per bar). After separation the analysis is refined from the stems: the key is measured again on the vocals, bass and other stems (drums left out), and vocal presence per bar comes from the vocal stem. Section labels are worked out again from the drums, bass and vocal stems. Bar 1 is also measured on the drums and bass stems and saved; bars still follow the mix.
 
 ![File loaded and analysed](docs/screenshots/02_loaded.png)
 
 ### 2. Separate
 
-Separation runs on a background job and can be cancelled. Algorithmic FFT takes about a second.
+Separation runs on a background job and can be cancelled. The fast FFT split takes about a second.
 Demucs on CPU takes roughly 30–120 s per track, and 3–10× less on a GPU build.
 The **MODEL** dot shows the model state: green = cached, amber = downloading, blue = GPU active, red = missing or error.
 
@@ -128,6 +129,9 @@ The **MODEL** dot shows the model state: green = cached, amber = downloading, bl
 Each stem row has a waveform, **▶** play/stop, **M**ute, **S**olo and a gain slider from 0 to 2×.
 Several stems can play at once. Click a waveform to seek.
 **Drag a row** out of the window to drop that stem's WAV onto a DAW track or into a folder.
+The header shows which method made the stems. To try the other one, pick it there and click
+**Separate again**. Stems made before come from the cache at once, so you can switch back and forth;
+cancelling keeps the stems you had.
 
 ![Stems ready, vocals playing](docs/screenshots/04_stems_ready.png)
 
@@ -164,7 +168,8 @@ chain's own steps, so at the style's defaults the render is the style unchanged.
 ![Rendering](docs/screenshots/06_rendering.png)
 
 When it finishes, the original and the remix sit as two waveforms. **▶ Original** and **▶ Remix**
-switch between them; click either waveform to seek. **Save** writes the WAV wherever you choose.
+switch between them; click either waveform to seek. **Save** writes the WAV wherever you choose; the dialog proposes the rendered file's name
+(`<song>_remix.wav`), and `.wav` is added when the name has no extension.
 **New Remix** keeps your stems and goes back to the style screen.
 
 ![Remix done, remix playing](docs/screenshots/07_render_done.png)
@@ -383,8 +388,8 @@ Parameter names and ranges for each op are in `schema.json`.
 
 | Separator | Method | Quality | Speed (3-min track) |
 |---|---|---|---|
-| Algorithmic FFT | 4-band IIR split | Rough: bands bleed into each other | About 1 s |
-| Demucs (ML) | htdemucs, ONNX Runtime 1.21 | Clean isolation | 30–120 s on CPU, 3–10× faster on GPU |
+| Fast split (FFT) | 4-band IIR split | Rough: bands bleed into each other | About 1 s |
+| Demucs ML (higher quality) | htdemucs, ONNX Runtime 1.21 | Clean isolation | 30–120 s on CPU, 3–10× faster on GPU |
 
 The model is downloaded on demand. It is checked against a pinned SHA-256, retried up to 3 times, and cached at:
 

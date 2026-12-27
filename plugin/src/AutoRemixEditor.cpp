@@ -161,15 +161,11 @@ AutoRemixAudioProcessorEditor::AutoRemixAudioProcessorEditor(AutoRemixAudioProce
         for (auto& nm : native_mashup) ctx_.mashup_presets.push_back(to_mashup_info(nm));
 
         separators_ = {
-            { "algorithmic", "Algorithmic FFT" },
-            { "demucs",      "Demucs (ML)"     },
+            { "algorithmic", "Fast split (FFT)" },
+            { "demucs",      "Demucs ML (higher quality)" },
         };
         ctx_.separators = separators_;
 
-        separator_combo_.clear(juce::dontSendNotification);
-        for (int i = 0; i < (int)separators_.size(); ++i)
-            separator_combo_.addItem(separators_[(size_t)i].display_name, i + 1);
-        separator_combo_.setSelectedItemIndex(0, juce::dontSendNotification);
 
         // The processor's state names the preset its values came from; a new
         // instance starts on the first preset's values (not an undo step).
@@ -324,17 +320,6 @@ void AutoRemixAudioProcessorEditor::drawAndConfigComponents()
     title_lbl.setFont(AR::font(AR::FontRole::header));
     title_lbl.setColour(juce::Label::textColourId, juce::Colour(AR::FG));
     title_lbl.setBounds(16, 4, 150, 40);
-
-    // ── Header: separator combobox (global pre-flow setting)
-    addAndMakeVisible(separator_combo_);
-    separator_combo_.setBounds(176, 10, 160, 28);
-    separator_combo_.setColour(juce::ComboBox::backgroundColourId, juce::Colour(AR::ELEVATED));
-    separator_combo_.setColour(juce::ComboBox::outlineColourId,    juce::Colour(AR::SURFACE));
-    separator_combo_.setColour(juce::ComboBox::arrowColourId,      juce::Colour(AR::FG));
-    separator_combo_.setTooltip("Stem separation engine");
-    separator_combo_.onChange = [this] {
-        ctx_.selected_separator_idx = separator_combo_.getSelectedItemIndex();
-    };
 
     // ── Header: model status label + dot ─────────────────────────────────────
     addAndMakeVisible(sidecar_lbl_);
@@ -566,7 +551,6 @@ void AutoRemixAudioProcessorEditor::applyRestore(autoremix::session::Session s)
     for (int i = 0; i < (int) separators_.size(); ++i)
         if (separators_[(size_t) i].id == s.a.separator_id) {
             ctx_.selected_separator_idx = i;
-            separator_combo_.setSelectedItemIndex(i, juce::dontSendNotification);
         }
 
     const bool has_b = !s.b.empty() && juce::File(s.b.path).existsAsFile();

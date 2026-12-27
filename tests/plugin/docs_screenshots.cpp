@@ -329,9 +329,9 @@ TEST_CASE("README screenshots from the real editor", "[.screenshots]")
     // Demucs when its model is cached; never download from a test.
     const bool demucs = autoremix::dsp::models::htdemucs_cache_path().existsAsFile();
     if (demucs) {
-        auto* sep = combo_with_item(*ed, "Demucs (ML)");
+        auto* sep = combo_with_item(*ed, "Demucs ML (higher quality)");
         REQUIRE(sep != nullptr);
-        select_item(*sep, "Demucs (ML)");
+        select_item(*sep, "Demucs ML (higher quality)");
     }
 
     // 1. Drop zone.

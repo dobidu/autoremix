@@ -35,7 +35,6 @@ private:
 
     // ── Header widgets (always visible, owned by editor) ──────────────────────
     juce::Label    title_lbl;
-    juce::ComboBox separator_combo_;
     juce::Label    sidecar_lbl_;
     ModelStatusDot health_dot_;
 

@@ -123,7 +123,7 @@ struct PresetInfo {
 // --- Separator metadata ---
 struct SeparatorInfo {
     std::string id;           // "algorithmic", "demucs"
-    std::string display_name; // "Algorithmic FFT", "Demucs (ML)"
+    std::string display_name; // "Fast split (FFT)", "Demucs ML (higher quality)"
 };
 
 // --- Audio file analysis result ---

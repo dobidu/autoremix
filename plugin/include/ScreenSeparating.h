@@ -216,6 +216,11 @@ private:
             ctx_.stems_b = {};
             ctx_.mashup_mode_separating = false;
             ctx_.navigate(ScreenId::StemsReady);
+        } else if (ctx_.stems.valid) {
+            // Separating again with another method: keep the stems there were.
+            for (int i = 0; i < (int) ctx_.separators.size(); ++i)
+                if (ctx_.separators[(size_t) i].id == ctx_.stems.separator_id) ctx_.selected_separator_idx = i;
+            ctx_.navigate(ScreenId::StemsReady);
         } else {
             ctx_.stems = {};
             ctx_.navigate(ScreenId::Empty);

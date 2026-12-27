@@ -110,6 +110,7 @@ add_executable(autoremix_plugin_tests
   plugin/test_model_download.cpp
   plugin/test_apvts.cpp
   plugin/test_session_restore.cpp
+  plugin/test_editor_flow.cpp
 )
 
 target_include_directories(autoremix_plugin_tests PRIVATE

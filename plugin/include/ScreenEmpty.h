@@ -5,6 +5,7 @@
 #include <cmath>
 #include <atomic>
 #include "ScreenBase.h"
+#include "SeparatorPicker.h"
 #include "AutoRemixLookAndFeel.h"
 #include "PluginTypes.h"
 #include "dsp/NativeCueReader.h"
@@ -28,7 +29,8 @@ public:
           analyze_fn_(std::move(analyze_fn)),
           open_chooser_fn_(std::move(open_chooser_fn)),
           thumbnail_cache_(5),
-          thumbnail_(512, format_manager_, thumbnail_cache_)
+          thumbnail_(512, format_manager_, thumbnail_cache_),
+          separator_picker_(ctx)
     {
         format_manager_.registerBasicFormats();
         thumbnail_.addChangeListener(this);
@@ -43,6 +45,9 @@ public:
         prepare_btn_.setComponentID("primary");
         prepare_btn_.setEnabled(false);
         prepare_btn_.onClick = [this] { ctx_.navigate(ScreenId::Separating); };
+
+        // The separation method is chosen here, before Prepare Stems.
+        addAndMakeVisible(separator_picker_);
     }
 
     ~ScreenEmpty() override
@@ -53,6 +58,7 @@ public:
 
     void onEnter() override
     {
+        separator_picker_.refresh();
         if (ctx_.file_path.isNotEmpty()) {
             juce::File f(ctx_.file_path);
             if (f.existsAsFile())
@@ -287,6 +293,8 @@ public:
         load_btn_.setBounds(actionBar.removeFromLeft(120));
         actionBar.removeFromLeft(8);
         prepare_btn_.setBounds(actionBar.removeFromRight(180));
+        actionBar.removeFromRight(12);
+        separator_picker_.setBounds(actionBar.removeFromRight(330));
     }
 
 private:
@@ -381,6 +389,7 @@ private:
 
     juce::TextButton  load_btn_;
     juce::TextButton  prepare_btn_;
+    SeparatorPicker   separator_picker_;
 
     juce::String       analysis_text_;
     bool               drag_over_ = false;

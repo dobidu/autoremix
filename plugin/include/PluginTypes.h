@@ -40,6 +40,8 @@ struct RemixParams {
     int   chop_mode    = 0;
     float chop_beats   = 2.0f;
     float detected_bpm = 0.0f;
+    // Plan 37-01: output file format ("wav24" | "wav16" | "wav32f").
+    std::string export_format = "wav24";
 };
 
 // --- Processing result ---
@@ -87,6 +89,8 @@ struct MashupParams {
     // engine), and the transition-only preview (window ±8 bars, EX-06).
     bool        swap_ab = false;
     bool        preview = false;
+    // Plan 37-01: output file format ("wav24" | "wav16" | "wav32f").
+    std::string export_format = "wav24";
 };
 
 // --- Mashup preset metadata ---

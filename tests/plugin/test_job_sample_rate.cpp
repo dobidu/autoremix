@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
 
+#include "dsp/NativeLoudness.h"
 #include "jobs/NativeJobs.h"
 #include "SignalFactory.h"
 
@@ -431,4 +432,166 @@ TEST_CASE("SG-03: swap_ab puts B's vocal over A's music", "[mashup][SG-03]")
     CHECK(std::abs(b_len - tb.duration_sec) < 0.1);  // on B's timeline
     CHECK(juce::String(swapped.note).contains("B's vocal"));
     (void) a_len2; (void) b_len2;
+}
+
+// ── Plan 37-01: export format, ceiling and markers in the job output ─────────
+
+namespace {
+
+std::unique_ptr<juce::AudioFormatReader> open_wav(const std::filesystem::path& p)
+{
+    juce::WavAudioFormat w;
+    auto in = juce::File(juce::String(p.string())).createInputStream();
+    if (!in) return nullptr;
+    return std::unique_ptr<juce::AudioFormatReader>(w.createReaderFor(in.release(), true));
+}
+
+juce::StringArray cue_labels(const juce::StringPairArray& m)
+{
+    juce::StringArray out;
+    const int n = m.getValue("NumCueLabels", "0").getIntValue();
+    for (int i = 0; i < n; ++i) out.add(m.getValue("CueLabel" + juce::String(i) + "Text", ""));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("EX-03: run_mashup writes the chosen format, -1 dBTP and transition markers",
+          "[mashup][EX-02][EX-03]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ex03_mashup");
+    const double sr = 44100.0;
+
+    auto analysis = [](double bpm, int bars, const char* first, const char* last, int split) {
+        an::TrackAnalysis a;
+        const double bar = 240.0 / bpm;
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = bpm;
+        a.key = "Am";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2;
+        s1.label = first; s1.start_bar = 0;     s1.end_bar = split;
+        s2.label = last;  s2.start_bar = split; s2.end_bar = bars;
+        a.sections = { s1, s2 };
+        return a;
+    };
+    const auto ta = analysis(124.0, 16, "drop", "outro", 8), tb = analysis(124.0, 16, "intro", "drop", 8);
+
+    auto make = [&](const juce::String& tag, double hz, double seconds) {
+        autoremix::StemPaths sp;
+        const auto other = dir.getChildFile(tag + "_other.wav");
+        const auto quiet = dir.getChildFile(tag + "_silent.wav");
+        REQUIRE(write_wav(other, sine(hz, seconds, sr, 0.9f), sr));
+        REQUIRE(write_wav(quiet, silence(seconds, sr), sr));
+        sp.vocals = sp.drums = sp.bass = quiet.getFullPathName().toStdString();
+        sp.other = other.getFullPathName().toStdString();
+        sp.valid = true;
+        sp.source_hash = std::string(tag.toStdString()) + "_ex03";
+        return sp;
+    };
+    const auto sa = make("a", 440.0, ta.duration_sec), sb = make("b", 660.0, tb.duration_sec);
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.mode = "transition";
+    p.export_format = "wav16";
+    autoremix::jobs::CancelToken cancel;
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+
+    const auto r = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(r.error_message);
+    REQUIRE(r.success);
+    auto rd = open_wav(r.output_path);
+    REQUIRE(rd != nullptr);
+    CHECK(rd->bitsPerSample == 16);
+    const auto labels = cue_labels(rd->metadataValues);
+    INFO(rd->metadataValues.getDescription());
+    CHECK(labels.contains("Transition start"));
+    CHECK(labels.contains("Transition end"));
+    CHECK(labels.contains("drop"));                         // A's section before the window
+    CHECK(std::abs(rd->metadataValues.getValue(juce::WavAudioFormat::acidTempo, "0").getDoubleValue() - 124.0) < 0.05);
+
+    juce::AudioBuffer<float> out((int) rd->numChannels, (int) rd->lengthInSamples);
+    rd->read(&out, 0, out.getNumSamples(), 0, true, true);
+    const double tp = autoremix::dsp::loudness::peaks(out).second;
+    INFO("true peak " << 20 * std::log10(tp));
+    CHECK(20 * std::log10(tp) <= -0.95);
+}
+
+TEST_CASE("EX-03: render_remix writes 32-bit float with one marker per structured slot",
+          "[remix][EX-02][EX-03]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ex03_remix");
+    const double sr = 44100.0;
+    const double bpm = 124.0, bar = 240.0 / bpm;
+    const int bars = 24;
+
+    an::TrackAnalysis ta;
+    ta.duration_sec = bar * bars;
+    ta.sample_rate = sr;
+    ta.tempo_bpm = bpm;
+    ta.key = "C";
+    ta.structure.bpm = bpm;
+    ta.structure.num_bars = bars;
+    ta.structure.duration_seconds = ta.duration_sec;
+    for (int i = 0; i < bars; ++i) ta.structure.bar_times.push_back(bar * i);
+    an::Section s1, s2, s3;
+    s1.label = "intro"; s1.start_bar = 0;  s1.end_bar = 6;
+    s2.label = "drop";  s2.start_bar = 6;  s2.end_bar = 18;
+    s3.label = "outro"; s3.start_bar = 18; s3.end_bar = bars;
+    ta.sections = { s1, s2, s3 };
+
+    autoremix::StemPaths sp;
+    const auto drums = dir.getChildFile("drums.wav");
+    const auto quiet = dir.getChildFile("silent.wav");
+    REQUIRE(write_wav(drums, drum_pattern(bpm, ta.duration_sec, sr), sr));
+    REQUIRE(write_wav(quiet, silence(ta.duration_sec, sr), sr));
+    sp.vocals = sp.bass = sp.other = quiet.getFullPathName().toStdString();
+    sp.drums = drums.getFullPathName().toStdString();
+    sp.valid = true;
+    sp.source_hash = "ex03_remix_hash";
+
+    namespace pre = autoremix::dsp::presets;
+    pre::NativeRemixPreset preset;
+    preset.id = "ex03_test";
+    preset.name = "ex03 test";
+    preset.engine = "structured_remix";
+    preset.structure.enabled = true;
+    pre::ArrangementSlot drop, outro;
+    drop.source_anchor = "drop";   drop.length_bars = 4;
+    outro.source_anchor = "outro"; outro.length_bars = 4;
+    preset.structure.arrangement = { drop, outro };
+    autoremix::RemixParams params;
+    params.engine_id = "ex03_test";
+    params.export_format = "wav32f";
+
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sp.source_hash, ta).wasOk());
+    autoremix::jobs::CancelToken cancel;
+    const auto out_path = std::filesystem::path(dir.getChildFile("out.wav").getFullPathName().toStdString());
+    const auto r = autoremix::jobs::render_remix(fmt, { preset }, sp, params, out_path, cancel, cache);
+    INFO(r.error_message);
+    REQUIRE(r.success);
+    auto rd = open_wav(r.output_path);
+    REQUIRE(rd != nullptr);
+    CHECK(rd->bitsPerSample == 32);
+    CHECK(rd->usesFloatingPointData);
+    const auto& m = rd->metadataValues;
+    INFO(m.getDescription());
+    CHECK(m.getValue("NumCuePoints", "0") == "2");
+    const auto labels = cue_labels(m);
+    CHECK(labels.contains("drop"));
+    CHECK(labels.contains("outro"));
+    // The second slot starts 4 bars in (±1 sample).
+    const auto second = m.getValue("Cue1Offset", "0").getLargeIntValue();
+    CHECK(std::abs((double) second - 4 * bar * sr) <= 1.0 + 0.0 * second);
 }

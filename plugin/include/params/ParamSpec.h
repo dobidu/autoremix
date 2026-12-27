@@ -58,6 +58,7 @@ inline constexpr const char* mash_auto_gain       = "mash_auto_gain";
 inline constexpr const char* mash_phrase_lock     = "mash_phrase_lock";
 inline constexpr const char* mash_riser           = "mash_riser";
 inline constexpr const char* mash_swap_ab         = "mash_swap_ab";
+inline constexpr const char* export_format        = "export_format";
 } // namespace id
 
 // ── Table ────────────────────────────────────────────────────────────────────

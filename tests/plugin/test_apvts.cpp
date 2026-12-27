@@ -360,3 +360,37 @@ TEST_CASE("SG: Apply writes a suggestion in one undo step", "[params][SG]")
     CHECK(back.stem_gains_a["vocals"] == 1.0f);
     CHECK(back.stem_gains_b["drums"] == 1.0f);
 }
+
+TEST_CASE("EX-02: export_format is a host parameter, 24-bit by default and after an old state",
+          "[params][EX-02]")
+{
+    ensure_gui();
+    AutoRemixAudioProcessor proc;
+    auto& s = proc.getValueTreeState();
+    auto* c = dynamic_cast<juce::AudioParameterChoice*>(s.getParameter(P::id::export_format));
+    REQUIRE(c != nullptr);
+    CHECK(c->choices.size() == 3);
+    CHECK(c->getIndex() == 0);
+    CHECK(c->choices[0] == "WAV 24-bit");
+
+    autoremix::MashupParams mp;
+    set_plain(s, P::id::export_format, 1.0f);
+    const auto rp = P::snapshot_remix(s);
+    P::fill_mashup(s, mp);
+    CHECK(rp.export_format == "wav16");
+    CHECK(mp.export_format == "wav16");
+
+    // A state saved before the row restores the default.
+    juce::MemoryBlock blob;
+    AutoRemixAudioProcessor old_build;
+    old_build.getStateInformation(blob);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(blob.getData(), (int) blob.getSize());
+    REQUIRE(xml != nullptr);
+    auto tree = juce::ValueTree::fromXml(*xml);
+    for (int i = tree.getNumChildren(); --i >= 0;)
+        if (tree.getChild(i).getProperty("id").toString() == "export_format") tree.removeChild(i, nullptr);
+    juce::MemoryBlock stripped;
+    juce::AudioProcessor::copyXmlToBinary(*tree.createXml(), stripped);
+    proc.setStateInformation(stripped.getData(), (int) stripped.getSize());
+    CHECK(plain(s, P::id::export_format) == 0.0f);
+}

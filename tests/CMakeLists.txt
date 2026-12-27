@@ -23,6 +23,7 @@ add_executable(autoremix_tests
   test_transitions.cpp
   test_arrangements.cpp
   test_suggestions.cpp
+  test_output_stage.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE

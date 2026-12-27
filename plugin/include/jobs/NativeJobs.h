@@ -23,6 +23,8 @@
 #include "dsp/NativeMashupEngine.h"
 #include "dsp/NativeOutputStage.h"
 #include "dsp/NativeWavWriter.h"
+#include "dsp/NativeRenderTape.h"
+#include "dsp/NativeStemBundle.h"
 #include "dsp/NativeResample.h"
 #include "dsp/NativePresetTypes.h"
 #include "dsp/ModelDownloader.h"
@@ -578,6 +580,42 @@ run_mashup(juce::AudioFormatManager& fmt,
         result.error_message = std::string("mashup exception: ") + e.what();
     }
     return result;
+}
+
+// ── Stem export bundle (37-02, EX-01) ───────────────────────────────────────
+
+struct StemExportResult {
+    bool                    success = false;
+    std::string             error_message;
+    std::string             note;
+    juce::File              folder;
+    std::vector<juce::File> files;
+};
+
+/** Called after each render or file of the export: (done, total). */
+using StemProgress = std::function<void(int, int)>;
+
+inline StemExportResult
+export_remix_stems(juce::AudioFormatManager&, const std::vector<autoremix::dsp::presets::NativeRemixPreset>&,
+                   const autoremix::StemPaths&, const autoremix::RemixParams&, const juce::File&,
+                   const juce::String&, bool, const CancelToken&,
+                   autoremix::session::AnalysisCache = autoremix::session::AnalysisCache(),
+                   std::vector<autoremix::dsp::analysis::CuePoint> = {}, StemProgress = {})
+{
+    StemExportResult r;
+    r.error_message = "not implemented";
+    return r;
+}
+
+inline StemExportResult
+export_mashup_stems(juce::AudioFormatManager&, const autoremix::StemPaths&, const autoremix::StemPaths&,
+                    const autoremix::MashupParams&, const juce::File&, const juce::String&, bool,
+                    const CancelToken&, autoremix::session::AnalysisCache = autoremix::session::AnalysisCache(),
+                    StemProgress = {})
+{
+    StemExportResult r;
+    r.error_message = "not implemented";
+    return r;
 }
 
 } // namespace autoremix::jobs

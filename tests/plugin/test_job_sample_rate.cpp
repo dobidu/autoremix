@@ -595,3 +595,243 @@ TEST_CASE("EX-03: render_remix writes 32-bit float with one marker per structure
     const auto second = m.getValue("Cue1Offset", "0").getLargeIntValue();
     CHECK(std::abs((double) second - 4 * bar * sr) <= 1.0 + 0.0 * second);
 }
+
+// ── Plan 37-02: stem export bundle (EX-01) ──────────────────────────────────
+
+namespace {
+
+juce::AudioBuffer<float> load_all(juce::AudioFormatManager& fmt, const juce::File& f)
+{
+    return read_wav(fmt, f).first;
+}
+
+double residual_vs(const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& ref)
+{
+    double e = 0.0, p = 0.0;
+    const int n = std::min(a.getNumSamples(), ref.getNumSamples());
+    for (int c = 0; c < std::min(a.getNumChannels(), ref.getNumChannels()); ++c)
+        for (int i = 0; i < n; ++i) {
+            const double d = (double) a.getSample(c, i) - ref.getSample(c, i);
+            e += d * d;
+            p += (double) ref.getSample(c, i) * ref.getSample(c, i);
+        }
+    return p > 0.0 ? 10.0 * std::log10(std::max(e, 1e-30) / p) : 0.0;
+}
+
+/** Sum of every file in the bundle except the mix, against the mix. */
+double bundle_residual(juce::AudioFormatManager& fmt, const autoremix::jobs::StemExportResult& r)
+{
+    juce::AudioBuffer<float> mix, sum;
+    for (const auto& f : r.files) {
+        auto b = load_all(fmt, f);
+        if (f.getFileNameWithoutExtension().endsWith(" - mix")) { mix = std::move(b); continue; }
+        if (sum.getNumSamples() == 0) { sum.setSize(b.getNumChannels(), b.getNumSamples()); sum.clear(); }
+        for (int c = 0; c < std::min(b.getNumChannels(), sum.getNumChannels()); ++c)
+            sum.addFrom(c, 0, b, c, 0, std::min(b.getNumSamples(), sum.getNumSamples()));
+    }
+    return residual_vs(sum, mix);
+}
+
+juce::StringArray file_names(const autoremix::jobs::StemExportResult& r)
+{
+    juce::StringArray out;
+    for (const auto& f : r.files) out.add(f.getFileName());
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("EX-01: export_remix_stems writes dry and post-FX bundles", "[remix][EX-01]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ex01_remix");
+    const double sr = 44100.0, seconds = 8.0;
+
+    autoremix::StemPaths sp;
+    const auto v = dir.getChildFile("vocals.wav"), d = dir.getChildFile("drums.wav"),
+               b = dir.getChildFile("bass.wav"),   o = dir.getChildFile("other.wav");
+    REQUIRE(write_wav(v, sine(440.0, seconds, sr, 0.3f), sr));
+    REQUIRE(write_wav(d, drum_pattern(120.0, seconds, sr), sr));
+    REQUIRE(write_wav(b, sine(55.0, seconds, sr, 0.4f), sr));
+    REQUIRE(write_wav(o, silence(seconds, sr), sr));
+    sp.vocals = v.getFullPathName().toStdString();
+    sp.drums  = d.getFullPathName().toStdString();
+    sp.bass   = b.getFullPathName().toStdString();
+    sp.other  = o.getFullPathName().toStdString();
+    sp.valid = true;
+    sp.source_hash = "ex01_remix_hash";
+
+    namespace pre = autoremix::dsp::presets;
+    namespace eng = autoremix::dsp::engines;
+    pre::NativeRemixPreset preset;
+    preset.id = "ex01_chain";
+    preset.name = "ex01 chain";
+    preset.engine = "effect_chain";
+    eng::EffectStep chop;  chop.op = "chop_beats"; chop.stems = { "all" };
+    eng::EffectStep verb;  verb.op = "reverb";     verb.stems = { "vocals" }; verb.params.mix = 0.3;
+    preset.effects = { chop, verb };
+    autoremix::RemixParams params;
+    params.engine_id = "ex01_chain";
+    params.export_format = "wav24";
+
+    autoremix::jobs::CancelToken cancel;
+    const auto dest = dir.getChildFile("export");
+    REQUIRE(dest.createDirectory());
+    const auto out_path = std::filesystem::path(dir.getChildFile("out.wav").getFullPathName().toStdString());
+    const auto plain = autoremix::jobs::render_remix(fmt, { preset }, sp, params, out_path, cancel);
+    REQUIRE(plain.success);
+
+    SECTION("dry: the separated stems and the mix") {
+        const auto r = autoremix::jobs::export_remix_stems(fmt, { preset }, sp, params, dest, "Song", false, cancel);
+        INFO(r.error_message);
+        REQUIRE(r.success);
+        CHECK(r.folder == dest.getChildFile("Song stems"));
+        const auto names = file_names(r);
+        INFO(names.joinIntoString(", "));
+        CHECK(names.size() == 5);
+        for (const char* n : { "Song - mix.wav", "Song - vocals.wav", "Song - drums.wav", "Song - bass.wav", "Song - other.wav" })
+            CHECK(names.contains(n));
+        juce::int64 len = -1;
+        for (const auto& f : r.files) {
+            auto rd = open_wav(f.getFullPathName().toStdString());
+            REQUIRE(rd != nullptr);
+            if (len < 0) len = rd->lengthInSamples;
+            CHECK(rd->lengthInSamples == len);
+            CHECK(rd->bitsPerSample == 24);
+        }
+    }
+
+    SECTION("post-FX: stems + fx, the mix file equals the plain render") {
+        int last_done = 0, last_total = 0;
+        const auto r = autoremix::jobs::export_remix_stems(fmt, { preset }, sp, params, dest, "Song", true, cancel,
+                                                           {}, {}, [&](int done, int total) { last_done = done; last_total = total; });
+        INFO(r.error_message);
+        REQUIRE(r.success);
+        const auto names = file_names(r);
+        INFO(names.joinIntoString(", "));
+        CHECK(names.size() == 6);
+        CHECK(names.contains("Song - fx.wav"));
+        CHECK(last_total > 0);
+        CHECK(last_done == last_total);
+        juce::MemoryBlock a, m;
+        REQUIRE(juce::File(juce::String(out_path.string())).loadFileAsData(a));
+        REQUIRE(r.folder.getChildFile("Song - mix.wav").loadFileAsData(m));
+        CHECK(a == m);
+    }
+
+    SECTION("post-FX stems sum to the mix (32-bit float, linear chain)") {
+        params.export_format = "wav32f";
+        const auto r = autoremix::jobs::export_remix_stems(fmt, { preset }, sp, params, dest, "Float", true, cancel);
+        INFO(r.error_message);
+        REQUIRE(r.success);
+        const double res = bundle_residual(fmt, r);
+        INFO("residual " << res << " dB");
+        CHECK(res <= -80.0);
+    }
+}
+
+TEST_CASE("EX-01: export_mashup_stems writes A and B stems for a transition", "[mashup][EX-01]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ex01_mashup");
+    const double sr = 44100.0;
+
+    auto analysis = [](double bpm, int bars, const char* first, const char* last, int split) {
+        an::TrackAnalysis a;
+        const double bar = 240.0 / bpm;
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = bpm;
+        a.key = "Am";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2;
+        s1.label = first; s1.start_bar = 0;     s1.end_bar = split;
+        s2.label = last;  s2.start_bar = split; s2.end_bar = bars;
+        a.sections = { s1, s2 };
+        return a;
+    };
+    const auto ta = analysis(124.0, 16, "drop", "outro", 8), tb = analysis(124.0, 16, "intro", "drop", 8);
+
+    auto make = [&](const juce::String& tag, double hz, double seconds) {
+        autoremix::StemPaths sp;
+        const auto voc = dir.getChildFile(tag + "_vocals.wav");
+        const auto drm = dir.getChildFile(tag + "_drums.wav");
+        const auto oth = dir.getChildFile(tag + "_other.wav");
+        const auto quiet = dir.getChildFile(tag + "_silent.wav");
+        REQUIRE(write_wav(voc, sine(hz * 2.0, seconds, sr, 0.3f), sr));
+        REQUIRE(write_wav(drm, drum_pattern(124.0, seconds, sr), sr));
+        REQUIRE(write_wav(oth, sine(hz, seconds, sr, 0.5f), sr));
+        REQUIRE(write_wav(quiet, silence(seconds, sr), sr));
+        sp.vocals = voc.getFullPathName().toStdString();
+        sp.drums  = drm.getFullPathName().toStdString();
+        sp.bass   = quiet.getFullPathName().toStdString();
+        sp.other  = oth.getFullPathName().toStdString();
+        sp.valid = true;
+        sp.source_hash = std::string(tag.toStdString()) + "_ex01";
+        return sp;
+    };
+    const auto sa = make("a", 440.0, ta.duration_sec), sb = make("b", 660.0, tb.duration_sec);
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.mode = "transition";
+    p.add_riser = true;
+    p.export_format = "wav32f";
+    autoremix::jobs::CancelToken cancel;
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+    const auto dest = dir.getChildFile("export");
+    REQUIRE(dest.createDirectory());
+
+    const auto r = autoremix::jobs::export_mashup_stems(fmt, sa, sb, p, dest, "A x B", true, cancel, cache);
+    INFO(r.error_message);
+    REQUIRE(r.success);
+    const auto names = file_names(r);
+    INFO(names.joinIntoString(", "));
+    CHECK(names.size() == 10);
+    for (const char* n : { "A x B - mix.wav", "A x B - A vocals.wav", "A x B - A other.wav",
+                           "A x B - B drums.wav", "A x B - B other.wav", "A x B - fx.wav" })
+        CHECK(names.contains(n));
+    juce::int64 len = -1;
+    for (const auto& f : r.files) {
+        auto rd = open_wav(f.getFullPathName().toStdString());
+        REQUIRE(rd != nullptr);
+        if (len < 0) len = rd->lengthInSamples;
+        CHECK(rd->lengthInSamples == len);
+    }
+    const double res = bundle_residual(fmt, r);
+    INFO("residual " << res << " dB");
+    CHECK(res <= -30.0);
+    // The transition markers are on the files too.
+    auto mix = open_wav(r.folder.getChildFile("A x B - mix.wav").getFullPathName().toStdString());
+    REQUIRE(mix != nullptr);
+    CHECK(cue_labels(mix->metadataValues).contains("Transition start"));
+}
+
+TEST_CASE("EX-01: a cancelled stem export leaves no folder", "[remix][EX-01]")
+{
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ex01_cancel");
+    const double sr = 44100.0;
+    autoremix::StemPaths sp;
+    const auto v = dir.getChildFile("vocals.wav");
+    REQUIRE(write_wav(v, sine(440.0, 4.0, sr, 0.3f), sr));
+    sp.vocals = sp.drums = sp.bass = sp.other = v.getFullPathName().toStdString();
+    sp.valid = true;
+    autoremix::RemixParams params;
+    params.engine_id = "chopped_screwed";
+    const auto dest = dir.getChildFile("export");
+    REQUIRE(dest.createDirectory());
+    auto cancel = autoremix::jobs::make_cancel_token();
+    cancel->store(true);
+    const auto r = autoremix::jobs::export_remix_stems(fmt, {}, sp, params, dest, "Song", true, cancel);
+    CHECK_FALSE(r.success);
+    CHECK(r.error_message == "cancelled");
+    CHECK(dest.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty());
+}

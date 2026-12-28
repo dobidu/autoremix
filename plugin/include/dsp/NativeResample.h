@@ -11,10 +11,13 @@
 // aliasing. The kernel is symmetric and t_0 = 0, so there is no delay: output
 // sample j sits exactly at input time j · from/to.
 //
-// Quality: passband flat to ~0.92 of the lower Nyquist, stopband ≥ ~80 dB
-// from the lower Nyquist up (Kaiser β = 8.6, 64 zero crossings per side).
-// The kernel is tabulated (256 points per input sample, linear interpolation,
-// error < -90 dB). Offline only: allocates, not for the audio thread.
+// Quality (plan 37-03, EX-04, measured in test_resample_mashup.cpp): Kaiser
+// β = 10.5 (~105 dB sidelobes), 96 zero crossings per side, so the transition
+// band sits between ~0.92 and ~0.99 of the lower Nyquist. Up to 0.9 of the
+// lower Nyquist the ripple is ≤ 0.01 dB and noise + images + distortion are
+// ≤ -100 dB; tones above the new Nyquist are attenuated ≥ 100 dB. The kernel
+// is tabulated (1024 points per input sample, linear interpolation).
+// Offline only: allocates, not for the audio thread.
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -42,7 +45,7 @@ inline double bessel_i0(double x)
 struct Kernel {
     std::vector<float> table;   // h(d) for d = i / kPhases, i = 0 .. half * kPhases (+1 guard)
     double half = 0.0;          // kernel half-width in input samples
-    static constexpr int kPhases = 256;
+    static constexpr int kPhases = 1024;
 
     float at(double d) const
     {
@@ -57,8 +60,8 @@ struct Kernel {
 
 inline Kernel make_kernel(double from_sr, double to_sr)
 {
-    constexpr double kZeroCrossings = 64.0;   // per side, at the cutoff
-    constexpr double kBeta          = 8.6;    // Kaiser: ~86 dB sidelobes
+    constexpr double kZeroCrossings = 96.0;   // per side, at the cutoff
+    constexpr double kBeta          = 10.5;   // Kaiser: ~105 dB sidelobes
     constexpr double kCutoff        = 0.955;  // of the lower Nyquist
     constexpr double pi             = 3.14159265358979323846;
 

@@ -16,6 +16,8 @@
 //       overlay with master pitch, a crossfade transition with riser and the
 //       C&S / slowed+reverb remixes of A; prints how far the summed stems are
 //       from the mix, tape mismatches and the time each render took.
+//       --r3 (plan 37-03) renders inside a best-quality stretch scope (R3, as
+//       the plugin's final renders do); bundle folders get an " R3" suffix.
 
 #include "dsp/NativeAlgorithmicSeparator.h"
 #include "dsp/NativeDemucsSeparator.h"
@@ -216,12 +218,13 @@ int main(int argc, char** argv)
     const auto out_dir = cwd.getChildFile(juce::String::fromUTF8(argv[1]));
     out_dir.createDirectory();
     juce::String model;
-    bool automatic = false, arrangements = false, suggestions = false, stem_mode = false;
+    bool automatic = false, arrangements = false, suggestions = false, stem_mode = false, r3 = false;
     for (int i = 4; i < argc; ++i) {
         if (std::string(argv[i]) == "--auto") automatic = true;
         else if (std::string(argv[i]) == "--arr") arrangements = true;
         else if (std::string(argv[i]) == "--suggest") suggestions = true;
         else if (std::string(argv[i]) == "--stems") stem_mode = true;
+        else if (std::string(argv[i]) == "--r3") r3 = true;
         else model = cwd.getChildFile(juce::String::fromUTF8(argv[i])).getFullPathName();
     }
 
@@ -241,6 +244,9 @@ int main(int argc, char** argv)
     std::printf("  A sections: %s\n  B sections: %s\n", labels(a.analysis).c_str(), labels(b.analysis).c_str());
 
     int bad = 0;
+    const autoremix::dsp::stretch::Scope quality(r3 ? autoremix::dsp::stretch::Quality::best
+                                                    : autoremix::dsp::stretch::Quality::fast);
+    const juce::String r3_tag = r3 ? " R3" : "";
     if (stem_mode) {
         int bad = 0;
         eng::MashupParams ov;
@@ -252,20 +258,20 @@ int main(int argc, char** argv)
         auto mash = [&](const eng::MashupParams& p) {
             return [&a, &b, p](int ak, int bk) { return eng::mashup(solo(a.stems, ak), solo(b.stems, bk), kSr, p).buffer; };
         };
-        bad += stem_bundle(out_dir, a.name + " x " + b.name + " overlay", mash(ov), true);
+        bad += stem_bundle(out_dir, a.name + " x " + b.name + " overlay" + r3_tag, mash(ov), true);
         eng::MashupParams tr = ov;
         tr.master_pitch_offset_semi = 0.0f;
         tr.mode = "transition";
         tr.transition_type = "crossfade";
         tr.add_riser = true;
-        bad += stem_bundle(out_dir, a.name + " to " + b.name + " crossfade riser", mash(tr), true);
+        bad += stem_bundle(out_dir, a.name + " to " + b.name + " crossfade riser" + r3_tag, mash(tr), true);
         eng::RemixParams cs;
         cs.tempo_factor = 0.8f; cs.pitch_shift_semi = -3.0f; cs.reverb_mix = 0.2f; cs.chop_interval_ms = 600.0f;
-        bad += stem_bundle(out_dir, a.name + " C&S",
+        bad += stem_bundle(out_dir, a.name + " C&S" + r3_tag,
                            [&](int k, int) { return eng::chopped_and_screwed(solo(a.stems, k), kSr, cs); }, false);
         eng::RemixParams sl;
         sl.tempo_factor = 0.85f; sl.pitch_shift_semi = -1.0f; sl.reverb_mix = 0.35f;
-        bad += stem_bundle(out_dir, a.name + " slowed",
+        bad += stem_bundle(out_dir, a.name + " slowed" + r3_tag,
                            [&](int k, int) { return eng::slowed_reverb(solo(a.stems, k), kSr, sl); }, false);
         std::printf("%d problems\n", bad);
         return bad == 0 ? 0 : 1;

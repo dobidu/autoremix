@@ -3,6 +3,11 @@
 // Header-only. Offline (whole-buffer) API for use by remix/mashup engines.
 // Replaces librosa.effects.time_stretch + librosa.effects.pitch_shift used
 // by the v3 Python sidecar.
+//
+// Quality (plan 37-03, TS-01): stretchers read the thread's stretch::Scope.
+// Jobs open Quality::best around final renders and stem exports, which builds
+// the R3 (finer) engine; previews, effect ops, the sample engine and anything
+// outside a job stay on R2 (faster).
 
 #include <atomic>
 #include <cmath>
@@ -57,20 +62,17 @@ inline Counts& counts()
 
 class TimePitchStretcher {
 public:
+    /** `force` overrides the thread's stretch::Scope (effect ops and the
+        sample engine pass Quality::fast: D14 keeps them on R2). */
     TimePitchStretcher(int sampleRate, int channels, std::optional<stretch::Quality> force = std::nullopt)
         : sampleRate_(sampleRate),
           channels_(channels),
           stretcher_(std::make_unique<RubberBand::RubberBandStretcher>(
-              (size_t) sampleRate,
-              (size_t) channels,
-              // R2 (Faster) engine: ~3–5x quicker than R3 (Finer) for
-              // creative remix work; quality difference is inaudible
-              // after the engines' chop / reverb / normalize stages.
-              RubberBand::RubberBandStretcher::OptionEngineFaster |
-                  RubberBand::RubberBandStretcher::OptionProcessOffline))
+              (size_t) sampleRate, (size_t) channels,
+              options(force.value_or(stretch::current()))))
     {
-        (void) force;   // 37-03 red stub: always R2
-        stretch::counts().r2++;
+        if (stretcher_->getEngineVersion() == 3) stretch::counts().r3++;
+        else                                     stretch::counts().r2++;
     }
 
     /** RubberBand engine in use: 2 (R2, faster) or 3 (R3, finer). */
@@ -171,6 +173,18 @@ public:
     }
 
 private:
+    static RubberBand::RubberBandStretcher::Options options(stretch::Quality q)
+    {
+        using RB = RubberBand::RubberBandStretcher;
+        // fast = R2 (Faster): previews, effect ops, and every call outside a
+        // final-render scope. Unchanged since Phase 23: golden renders rely on it.
+        if (q == stretch::Quality::fast)
+            return RB::OptionEngineFaster | RB::OptionProcessOffline;
+        // best = R3 (Finer), channels together (keeps the stereo image):
+        // final renders (plan 37-03, TS-01).
+        return RB::OptionEngineFiner | RB::OptionProcessOffline | RB::OptionChannelsTogether;
+    }
+
     int sampleRate_;
     int channels_;
     std::unique_ptr<RubberBand::RubberBandStretcher> stretcher_;

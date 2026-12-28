@@ -238,7 +238,7 @@ load_and_stretch_sample(const SampleEntry& entry,
     {
         // Time ratio = output/input duration: bpm/target (90 → 120 = 0.75).
         const double ratio = std::clamp(entry.bpm / target_bpm, 0.5, 2.0);
-        TimePitchStretcher tps((int) out_sr, 2);
+        TimePitchStretcher tps((int) out_sr, 2, stretch::Quality::fast);   // D14: samples stay R2
         tps.setTimeRatio(ratio);
         buf = tps.process(buf);
     }

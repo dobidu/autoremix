@@ -202,6 +202,12 @@ background; click the button again to cancel it, and nothing is left behind.
   loudness and the peak trim), and engines that stretch or shift pitch do it per stem.
 - **post-FX off**: the separated stems as they are, next to the mix.
 
+Final renders and stem exports time-stretch and pitch-shift with the slower, higher-quality engine
+of the stretch library. Previews, the `time_stretch` / `pitch_shift` ops of the effect chains and
+sample stretching use the faster one. Files at another sample rate (a 48 kHz track B, the 44.1 kHz
+Demucs path, samples) are converted with a band-limited resampler: flat to 0.9 of the lower Nyquist,
+with images, aliases and noise at least 100 dB down.
+
 ![Remix done, remix playing](docs/screenshots/07_render_done.png)
 
 ### 6. Mashup two tracks

@@ -424,6 +424,8 @@ render_remix(juce::AudioFormatManager& fmt,
              autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache(),
              std::vector<autoremix::dsp::analysis::CuePoint> user_cues = {})
 {
+    // A final render: stretch with R3 (plan 37-03, TS-01).
+    const autoremix::dsp::stretch::Scope quality(autoremix::dsp::stretch::Quality::best);
     autoremix::ProcessResult result;
     double sr = 0.0;
     auto native_stems = io::load_native_stems(fmt, stems, sr);
@@ -566,6 +568,9 @@ run_mashup(juce::AudioFormatManager& fmt,
            const CancelToken& cancel,
            autoremix::session::AnalysisCache cache = autoremix::session::AnalysisCache())
 {
+    // Final render R3, preview R2 (plan 37-03, TS-01).
+    const autoremix::dsp::stretch::Scope quality(params.preview ? autoremix::dsp::stretch::Quality::fast
+                                                                : autoremix::dsp::stretch::Quality::best);
     // B's vocal over A's music (36-04, SG-03): the tracks swap before the
     // engine, so the output follows B.
     if (params.swap_ab) {
@@ -712,6 +717,8 @@ export_remix_stems(juce::AudioFormatManager& fmt,
 {
     namespace tape = autoremix::dsp::tape;
     using autoremix::dsp::stems::NamedBuffer;
+    // The mix and stem renders stretch with R3, like the plain render (TS-01).
+    const autoremix::dsp::stretch::Scope quality(autoremix::dsp::stretch::Quality::best);
     StemExportResult result;
     if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }
     double sr = 0.0;
@@ -791,6 +798,8 @@ export_mashup_stems(juce::AudioFormatManager& fmt,
 {
     namespace tape = autoremix::dsp::tape;
     namespace eng  = autoremix::dsp::engines;
+    // The mix and stem renders stretch with R3, like the plain render (TS-01).
+    const autoremix::dsp::stretch::Scope quality(autoremix::dsp::stretch::Quality::best);
     using autoremix::dsp::stems::NamedBuffer;
     StemExportResult result;
     if (is_cancelled(cancel)) { result.error_message = "cancelled"; return result; }

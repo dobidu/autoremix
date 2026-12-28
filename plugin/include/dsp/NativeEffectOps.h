@@ -212,7 +212,7 @@ time_stretch(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
     if (std::abs(p.factor - 1.0) < 1e-3) {
         juce::AudioBuffer<float> out; out.makeCopyOf(in); return out;
     }
-    TimePitchStretcher s((int) sr, in.getNumChannels());
+    TimePitchStretcher s((int) sr, in.getNumChannels(), stretch::Quality::fast);   // D14: ops stay R2
     // RubberBand convention: ratio>1 = longer. v3 librosa convention:
     // rate<1 = slower (= longer). Invert to match v3 semantics.
     // Guard: factor 0 would be an infinite ratio (R-06).
@@ -226,7 +226,7 @@ pitch_shift(const juce::AudioBuffer<float>& in, double sr, const OpParams& p)
     if (std::abs(p.semitones) < 1e-3) {
         juce::AudioBuffer<float> out; out.makeCopyOf(in); return out;
     }
-    TimePitchStretcher s((int) sr, in.getNumChannels());
+    TimePitchStretcher s((int) sr, in.getNumChannels(), stretch::Quality::fast);   // D14: ops stay R2
     s.setPitchSemitones(p.semitones);
     return s.process(in);
 }

@@ -18,7 +18,8 @@ ctest --preset tsan          # the preset already wraps each test in setarch -R
 
 - `autoremix_tests`: DSP and analysis on synthetic signals (`tests/support/SignalFactory.h`);
   `[output]` covers the output stage, dither and WAV markers (plan 37-01); `[stems]` the render
-  tape, the fx pass and the stem bundle writer (plan 37-02).
+  tape, the fx pass and the stem bundle writer (plan 37-02); `[TS-01]` the stretch quality scope
+  (R3 in final renders, R2 elsewhere) and `[EX-04]` the resampler's ~100 dB measure (plan 37-03).
 - `autoremix_plugin_tests`: processor, editor lifetime, background jobs, model download.
 - Editor tests need a display. On a headless Linux machine, prefix with `xvfb-run -a`.
 - `R-17` (lock-free `processBlock`) is skipped by design; it is a manual check.

@@ -63,3 +63,37 @@ TEST_CASE("Model download fails cleanly on an unreachable host", "[download][R-2
                       "http://127.0.0.1:9/htdemucs.onnx", out, {}));
     CHECK_FALSE(ok);
 }
+
+// ── Plan 37-04 (ST-01): fp16-weights model ──────────────────────────────────
+
+TEST_CASE("ST-01: the fp16 model has its own cache file", "[download][ST-01]")
+{
+    const auto p = models::htdemucs_cache_path();
+    CHECK(p.getFileName() == "htdemucs_fp16.onnx");
+    CHECK(p.getParentDirectory().getFileName() == "models");
+    CHECK(juce::String(models::kHtdemucsURL).endsWith("/htdemucs_fp16.onnx"));
+    CHECK(juce::String(models::kHtdemucsSHA256).length() == 64);
+}
+
+TEST_CASE("ST-01: size bounds accept the fp16 model and reject the old fp32 one", "[download][ST-01]")
+{
+    const std::int64_t mid = (models::kHtdemucsMinBytes + models::kHtdemucsMaxBytes) / 2;
+    CHECK(models::size_plausible(mid));
+    CHECK_FALSE(models::size_plausible(370081531));          // the v4 fp32 file
+    CHECK_FALSE(models::size_plausible(10LL * 1024 * 1024));  // truncated
+    CHECK(models::kHtdemucsMaxBytes < 300LL * 1024 * 1024);
+}
+
+TEST_CASE("ST-01: the legacy fp32 cache file is removed, the fp16 one kept", "[download][ST-01]")
+{
+    const auto dir = scratch("legacy");
+    const auto old_file = dir.getChildFile("htdemucs.onnx");
+    const auto new_file = dir.getChildFile("htdemucs_fp16.onnx");
+    REQUIRE(old_file.replaceWithText("old"));
+    REQUIRE(new_file.replaceWithText("new"));
+    CHECK(models::remove_legacy_model(dir));
+    CHECK_FALSE(old_file.exists());
+    CHECK(new_file.existsAsFile());
+    // Nothing left to remove: still fine.
+    CHECK(models::remove_legacy_model(dir));
+}

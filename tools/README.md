@@ -174,3 +174,22 @@ The URL (release tag `v4.0.0-models`), the SHA-256 and the size bounds are
 pinned in `plugin/include/dsp/ModelDownloader.h`. A new export needs a new
 release tag and a new pinned SHA-256 there, so older plugin versions keep
 finding their own model.
+
+## convert_fp16_weights.py
+
+Makes the downloaded model (`htdemucs_fp16.onnx`, plan 37-04) from the fp32
+export. Large weights are stored as float16 and Cast back to float32, so the
+graph still computes in float32 and only the file shrinks. The iSTFT bases
+(float64 constants) are stored as float16 as well, while the forward STFT basis
+stays float32: in float16 it costs up to -51.5 dB on a stem.
+
+```bash
+python -I convert_fp16_weights.py --in ../models/htdemucs.onnx --out ../models/htdemucs_fp16.onnx
+```
+
+The result is 50 % of the fp32 size and reproducible (same SHA-256 every run).
+Measured stems stay within -69.8 dB of the fp32 model's. `--const-double float32`
+keeps the iSTFT bases in float32 (59 %, -135 dB).
+Needs only `onnx`. After a new export: run it, upload the file to a new
+`vX.Y.Z-models` release, and update the URL, SHA-256 and size bounds in
+`plugin/include/dsp/ModelDownloader.h`.

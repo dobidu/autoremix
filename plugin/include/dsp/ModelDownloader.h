@@ -43,6 +43,19 @@ inline constexpr const char* kHtdemucsSHA256 =
 inline constexpr std::int64_t kHtdemucsMinBytes = 300LL * 1024 * 1024;   // 300 MB
 inline constexpr std::int64_t kHtdemucsMaxBytes = 450LL * 1024 * 1024;   // 450 MB
 
+/** True when `bytes` is within the model's size bounds (plan 37-04). */
+inline bool size_plausible(std::int64_t bytes)
+{
+    return bytes >= kHtdemucsMinBytes && bytes <= kHtdemucsMaxBytes;
+}
+
+/** 37-04 red stub: removes nothing yet. */
+inline bool remove_legacy_model(const juce::File& dir)
+{
+    (void) dir;
+    return false;
+}
+
 struct DownloadStatus {
     bool         ok = false;
     juce::String error;

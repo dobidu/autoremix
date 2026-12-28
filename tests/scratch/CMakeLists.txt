@@ -185,3 +185,28 @@ target_compile_definitions(transition_render PRIVATE
   JUCE_WEB_BROWSER=0
   JUCE_STANDALONE_APPLICATION=1
 )
+
+# Plan 37-04: fp32 vs fp16-weights Demucs on real music.
+add_executable(demucs_compare demucs_compare.cpp)
+target_include_directories(demucs_compare PRIVATE
+  ${CMAKE_SOURCE_DIR}/plugin/include
+  ${CMAKE_SOURCE_DIR}/submodules/JUCE/modules
+)
+target_link_libraries(demucs_compare PRIVATE
+  juce::juce_audio_basics
+  juce::juce_audio_formats
+  juce::juce_core
+  juce::juce_dsp
+  juce::juce_events
+  rubberband
+  onnxruntime
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_warning_flags
+)
+target_compile_features(demucs_compare PRIVATE cxx_std_20)
+target_compile_definitions(demucs_compare PRIVATE
+  JUCE_USE_MP3AUDIOFORMAT=1
+  JUCE_USE_CURL=0
+  JUCE_WEB_BROWSER=0
+  JUCE_STANDALONE_APPLICATION=1
+)

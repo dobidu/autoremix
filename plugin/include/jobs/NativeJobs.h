@@ -278,7 +278,7 @@ refine_cached_analysis(juce::AudioFormatManager& fmt, const autoremix::StemPaths
 
 /** The ML separation step: takes 44.1 kHz audio, returns stems at 44.1 kHz.
  *  The default downloads/verifies the model and runs NativeDemucsSeparator;
- *  tests inject a fake so the rate handling runs without the 353 MB model.
+ *  tests inject a fake so the rate handling runs without the 186 MB model.
  *  Reports its own status messages; on failure returns ok = false with
  *  `error` set (empty error = already reported). */
 using DemucsStep = std::function<autoremix::dsp::separators::DemucsResult(

@@ -71,9 +71,7 @@ private:
     {
         const auto p = autoremix::dsp::models::htdemucs_cache_path();
         const bool exists =
-            p.existsAsFile()
-            && p.getSize() >= autoremix::dsp::models::kHtdemucsMinBytes
-            && p.getSize() <= autoremix::dsp::models::kHtdemucsMaxBytes;
+            p.existsAsFile() && autoremix::dsp::models::size_plausible(p.getSize());
         // Don't clobber an in-flight downloading / error / gpu_active state.
         if (state_ == State::downloading || state_ == State::error
             || state_ == State::gpu_active) return;

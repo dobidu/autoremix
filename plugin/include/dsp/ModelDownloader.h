@@ -2,7 +2,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // ModelDownloader — Phase 26-02
 //
-// First-launch download of htdemucs.onnx into the user cache dir.
+// First-launch download of htdemucs_fp16.onnx into the user cache dir
+// (plan 37-04: the fp16-weights model, 185.6 MB instead of 370 MB; stems
+// within -69.8 dB of the fp32 model's, see tools/convert_fp16_weights.py).
 // SHA256-verified, retried up to 3 times. If the cached file exists and
 // the SHA matches the pinned constant, ensure_htdemucs() returns
 // immediately without touching the network.
@@ -13,8 +15,11 @@
 //   autoremix::dsp::models::ensure_htdemucs(progress_cb) → DownloadStatus
 //
 // Hosting URL + SHA256 of the ONNX file are pinned compile-time
-// constants. To bump the model, regenerate via tools/export_demucs_onnx.py,
-// upload to a new release tag, and update both constants.
+// constants. To bump the model: export with tools/export_demucs_onnx.py,
+// convert with tools/convert_fp16_weights.py, upload to a new
+// vX.Y.Z-models release tag, and update the URL, SHA-256 and size bounds.
+// The fp32 file of older versions (htdemucs.onnx) is deleted from the cache
+// once the fp16 one is verified.
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <cstdint>
@@ -31,17 +36,18 @@ namespace autoremix::dsp::models {
 // versions keep finding their model even after the next ship.
 inline constexpr const char* kHtdemucsURL =
     "https://github.com/dobidu/autoremix/releases/download/"
-    "v4.0.0-models/htdemucs.onnx";
+    "v5.0.0-models/htdemucs_fp16.onnx";
 
-// SHA256 of the .onnx file produced by tools/export_demucs_onnx.py
-// at Phase 26-01.
+// SHA256 of tools/convert_fp16_weights.py's output for the Phase 26-01
+// export (185 613 583 bytes; plan 37-04).
 inline constexpr const char* kHtdemucsSHA256 =
-    "83a570fb273a411348a94564fb726d67b483f6c30f09fb95d1d7ef4dacc17c36";
+    "d326162faa76d8b00d9ada21ac622c78854d3f12b9ecbf892382518afc45e243";
 
 // Sanity-check file-size bound. Catches truncated downloads quickly
 // before running an SHA256 over hundreds of MB.
-inline constexpr std::int64_t kHtdemucsMinBytes = 300LL * 1024 * 1024;   // 300 MB
-inline constexpr std::int64_t kHtdemucsMaxBytes = 450LL * 1024 * 1024;   // 450 MB
+// About ±20 % around the fp16 file (177 MiB); the old 370 MB fp32 file is out.
+inline constexpr std::int64_t kHtdemucsMinBytes = 140LL * 1024 * 1024;   // 140 MiB
+inline constexpr std::int64_t kHtdemucsMaxBytes = 215LL * 1024 * 1024;   // 215 MiB
 
 /** True when `bytes` is within the model's size bounds (plan 37-04). */
 inline bool size_plausible(std::int64_t bytes)
@@ -49,11 +55,16 @@ inline bool size_plausible(std::int64_t bytes)
     return bytes >= kHtdemucsMinBytes && bytes <= kHtdemucsMaxBytes;
 }
 
-/** 37-04 red stub: removes nothing yet. */
+/** Deletes the fp32 model older versions cached in `dir` (htdemucs.onnx and
+ *  its .tmp). True when nothing of it is left; never touches the fp16 file. */
 inline bool remove_legacy_model(const juce::File& dir)
 {
-    (void) dir;
-    return false;
+    bool ok = true;
+    for (const char* name : { "htdemucs.onnx", "htdemucs.onnx.tmp" }) {
+        const auto f = dir.getChildFile(name);
+        if (f.existsAsFile()) ok = f.deleteFile() && ok;
+    }
+    return ok;
 }
 
 struct DownloadStatus {
@@ -68,7 +79,7 @@ inline juce::File htdemucs_cache_path()
                juce::File::userApplicationDataDirectory)
            .getChildFile("autoremix")
            .getChildFile("models")
-           .getChildFile("htdemucs.onnx");
+           .getChildFile("htdemucs_fp16.onnx");
 }
 
 namespace detail {
@@ -85,7 +96,7 @@ inline juce::String sha256_of_file(const juce::File& f)
 inline bool size_is_plausible(const juce::File& f)
 {
     const auto sz = f.getSize();
-    return sz >= kHtdemucsMinBytes && sz <= kHtdemucsMaxBytes;
+    return size_plausible(sz);
 }
 
 // Streaming download via juce::URL (34.5-07, R-29): NSURLSession on macOS,
@@ -158,6 +169,7 @@ ensure_htdemucs(std::function<void(double)> progress_cb = {})
         && detail::size_is_plausible(status.path)
         && detail::sha256_of_file(status.path).equalsIgnoreCase(kHtdemucsSHA256))
     {
+        remove_legacy_model(status.path.getParentDirectory());   // best effort
         status.ok = true;
         return status;
     }
@@ -173,7 +185,7 @@ ensure_htdemucs(std::function<void(double)> progress_cb = {})
         return status;
     }
 
-    juce::File tmp = status.path.getSiblingFile("htdemucs.onnx.tmp");
+    juce::File tmp = status.path.getSiblingFile("htdemucs_fp16.onnx.tmp");
 
     for (int attempt = 0; attempt < 3; ++attempt) {
         tmp.deleteFile();
@@ -186,6 +198,7 @@ ensure_htdemucs(std::function<void(double)> progress_cb = {})
             && detail::sha256_of_file(tmp).equalsIgnoreCase(kHtdemucsSHA256))
         {
             tmp.moveFileTo(status.path);
+            remove_legacy_model(dir);   // best effort
             status.ok = true;
             return status;
         }

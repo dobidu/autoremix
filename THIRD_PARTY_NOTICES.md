@@ -54,7 +54,7 @@ copied from the JUCE tree.
 
 | Component | Licence | Copyright | Source | Licence text |
 |---|---|---|---|---|
-| htdemucs model weights (exported to ONNX by `tools/export_demucs_onnx.py`) | MIT | Meta Platforms, Inc. and affiliates | <https://github.com/facebookresearch/demucs> | [`licenses/htdemucs-MIT.txt`](licenses/htdemucs-MIT.txt) |
+| htdemucs model weights (exported to ONNX by `tools/export_demucs_onnx.py`, stored as float16 by `tools/convert_fp16_weights.py`) | MIT | Meta Platforms, Inc. and affiliates | <https://github.com/facebookresearch/demucs> | [`licenses/htdemucs-MIT.txt`](licenses/htdemucs-MIT.txt) |
 
 ## System libraries used but not shipped
 

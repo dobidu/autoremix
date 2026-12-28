@@ -9,7 +9,7 @@ AGPL-3.0-or-later (JUCE 8 under AGPLv3). Build: CMake + Ninja.
 
 ## Architecture
 - plugin/include/dsp/ → header-only DSP, no UI:
-  - separators: NativeAlgorithmicSeparator, NativeDemucsSeparator (+ OrtLoader, ModelDownloader)
+  - separators: NativeAlgorithmicSeparator, NativeDemucsSeparator (+ OrtLoader, ModelDownloader: htdemucs_fp16.onnx from the v5.0.0-models release, SHA-pinned)
   - engines: NativeRemixEngines (C&S, slowed+reverb, DnB), NativeEffectChainEngine + NativeEffectOps (preset op chains), NativeStructuredRemixEngine (slots by label / cue anchors), NativeMashupEngine (overlay, A→B transition: NativeTransitionRender over NativeTransitions, arrangements: NativeArrangementRender over NativeArrangements)
   - analysis: NativeTrackAnalysis (TrackAnalysis result, stage 1 mix / stage 2 stems, JSON) over NativeAnalysis (tempo, beats, onsets), NativeRhythm (bar 1, meter, phrases), NativeHarmony (HPSS, tuning, key, wheel), NativeLoudness (R128), NativeTimbre (per-bar curves), NativeStructure (sections, labels, groups); NativeCompatibility (pair score + reasons, key shift, tempo ratio, roles, gain), NativeSuggestions (seven ranked suggestion types with the settings Apply writes); NativeCueReader / NativeCueSidecar
   - output: NativeOutputStage (true-peak ceiling, −1 dBTP; ops never clamp at ±1), NativeWavWriter (24/16-bit with TPDF dither or 32-bit float; cue/labl, acid tempo + root, bext); jobs write every render through io::write_render; NativeRenderTape (decisions of the mix render replayed by solo stem renders, additive generators gated) + NativeStemBundle (equal-length stem folder) for export_remix_stems / export_mashup_stems

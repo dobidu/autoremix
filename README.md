@@ -69,7 +69,7 @@ Standalone is the `Standalone/` folder; keep its files together.
 **Runtime requirements.** Linux: x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or
 later), ALSA, and `libcurl4` for the model download. macOS: 12 or newer. Windows: 10 or newer, x64.
 
-The first time you pick **Demucs ML**, the plugin downloads the htdemucs model (about 353 MB).
+The first time you pick **Demucs ML**, the plugin downloads the htdemucs model (about 186 MB; its weights are stored as 16-bit floats, and the stems match the full-precision model's to within -69 dB).
 It checks the SHA-256 and caches the model. See [Stem separators and GPU](#stem-separators-and-gpu).
 
 ---
@@ -452,9 +452,12 @@ Parameter names and ranges for each op are in `schema.json`.
 
 The model is downloaded on demand. It is checked against a pinned SHA-256, retried up to 3 times, and cached at:
 
-- Linux: `~/.config/autoremix/models/htdemucs.onnx`
-- macOS: `~/Library/autoremix/models/htdemucs.onnx`
-- Windows: `%APPDATA%\autoremix\models\htdemucs.onnx`
+- Linux: `~/.config/autoremix/models/htdemucs_fp16.onnx`
+- macOS: `~/Library/autoremix/models/htdemucs_fp16.onnx`
+- Windows: `%APPDATA%\autoremix\models\htdemucs_fp16.onnx`
+
+The 370 MB `htdemucs.onnx` that earlier versions cached in the same folder is deleted once the new
+file is verified.
 
 GPU builds (`-DAUTOREMIX_GPU=ON`) pick the execution provider at run time. If no compatible GPU is
 present, they fall back to CPU:

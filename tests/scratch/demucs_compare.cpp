@@ -1,10 +1,11 @@
 // fp32 vs reduced-precision Demucs models on real music (plan 37-04). Not a test.
-//   demucs_compare <ref.onnx> <test.onnx>[,<test2.onnx>...] <audio file>...
+//   demucs_compare [--write <dir>] <ref.onnx> <test.onnx>[,<test2.onnx>...] <audio file>...
 // Takes 30 s from the middle of each file (resampled to 44.1 kHz), separates it
 // with every model through the plugin's separator, and prints, per stem, the
 // difference to the reference model's stem (difference energy relative to the
 // reference stem, dB) and the separation times. Prints a one-line verdict per
-// test model: worst stem and time ratio.
+// test model: worst stem and time ratio. --write saves every model's stems as
+// 24-bit WAV: <dir>/<file> - <model> - <stem>.wav (for listening).
 
 #include <algorithm>
 #include <array>
@@ -73,10 +74,40 @@ std::array<const juce::AudioBuffer<float>*, 4> stems_of(const sep::NativeStems& 
 
 } // namespace
 
+void write_stem(const juce::File& f, const juce::AudioBuffer<float>& b)
+{
+    f.deleteFile();
+    std::unique_ptr<juce::FileOutputStream> os(f.createOutputStream());
+    if (!os) return;
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(os.get(), kSr, (unsigned) b.getNumChannels(), 24, {}, 0));
+    if (!w) return;
+    os.release();
+    w->writeFromAudioSampleBuffer(b, 0, b.getNumSamples());
+}
+
+void write_all(const juce::File& dir, const juce::File& src,
+               const juce::File& model, const sep::NativeStems& s)
+{
+    if (dir == juce::File()) return;
+    static const char* names[] = { "vocals", "drums", "bass", "other" };
+    const auto st = stems_of(s);
+    for (int k = 0; k < 4; ++k)
+        write_stem(dir.getChildFile(src.getFileNameWithoutExtension() + " - " + model.getFileNameWithoutExtension()
+                                         + " - " + names[k] + ".wav"), *st[(size_t) k]);
+}
+
 int main(int argc, char** argv)
 {
+    juce::File write_dir;
+    if (argc > 2 && std::string(argv[1]) == "--write") {
+        write_dir = juce::File(juce::String::fromUTF8(argv[2]));
+        write_dir.createDirectory();
+        argv += 2;
+        argc -= 2;
+    }
     if (argc < 4) {
-        std::fprintf(stderr, "usage: demucs_compare <ref.onnx> <test.onnx>[,<test2.onnx>...] <audio>...\n");
+        std::fprintf(stderr, "usage: demucs_compare [--write <dir>] <ref.onnx> <test.onnx>[,<test2.onnx>...] <audio>...\n");
         return 2;
     }
     const juce::File ref_model{ juce::String::fromUTF8(argv[1]) };
@@ -95,11 +126,13 @@ int main(int argc, char** argv)
         if (in.getNumSamples() == 0) { std::fprintf(stderr, "cannot read %s\n", argv[a]); ++bad; continue; }
         const auto ref = separate(in, ref_model);
         if (!ref.res.ok) { std::fprintf(stderr, "ref failed: %s\n", ref.res.error.toRawUTF8()); return 3; }
+        write_all(write_dir, f, ref_model, ref.res.stems);
         std::printf("%s\n  %-28s %6.1f s\n", f.getFileName().toRawUTF8(),
                     ref_model.getFileName().toRawUTF8(), ref.seconds);
         for (size_t k = 0; k < tests.size(); ++k) {
             const auto t = separate(in, tests[k]);
             if (!t.res.ok) { std::printf("  %s FAILED: %s\n", tests[k].getFileName().toRawUTF8(), t.res.error.toRawUTF8()); ++bad; continue; }
+            write_all(write_dir, f, tests[k], t.res.stems);
             const auto rs = stems_of(ref.res.stems), ts = stems_of(t.res.stems);
             std::string line;
             for (int s = 0; s < 4; ++s) {

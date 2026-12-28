@@ -4,8 +4,10 @@
 // Replaces librosa.effects.time_stretch + librosa.effects.pitch_shift used
 // by the v3 Python sidecar.
 
+#include <atomic>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -13,9 +15,49 @@
 
 namespace autoremix::dsp {
 
+namespace stretch {
+
+/** Stretch quality (plan 37-03, TS-01). fast = R2, best = R3. */
+enum class Quality { fast, best };
+
+namespace detail {
+inline Quality& current()
+{
+    thread_local Quality q = Quality::fast;
+    return q;
+}
+} // namespace detail
+
+/** Quality of stretchers built on this thread with no forced quality. */
+inline Quality current() { return detail::current(); }
+
+/** RAII: sets the thread's stretch quality, restores the previous one. */
+class Scope {
+public:
+    explicit Scope(Quality q) : prev_(detail::current()) { detail::current() = q; }
+    ~Scope() { detail::current() = prev_; }
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+private:
+    Quality prev_;
+};
+
+/** Test hook: stretchers built per engine version, all threads. */
+struct Counts {
+    std::atomic<int> r2{ 0 }, r3{ 0 };
+    void reset() { r2 = 0; r3 = 0; }
+};
+inline Counts& counts()
+{
+    static Counts c;
+    return c;
+}
+
+} // namespace stretch
+
 class TimePitchStretcher {
 public:
-    TimePitchStretcher(int sampleRate, int channels)
+    TimePitchStretcher(int sampleRate, int channels, std::optional<stretch::Quality> force = std::nullopt)
         : sampleRate_(sampleRate),
           channels_(channels),
           stretcher_(std::make_unique<RubberBand::RubberBandStretcher>(
@@ -26,7 +68,13 @@ public:
               // after the engines' chop / reverb / normalize stages.
               RubberBand::RubberBandStretcher::OptionEngineFaster |
                   RubberBand::RubberBandStretcher::OptionProcessOffline))
-    {}
+    {
+        (void) force;   // 37-03 red stub: always R2
+        stretch::counts().r2++;
+    }
+
+    /** RubberBand engine in use: 2 (R2, faster) or 3 (R3, finer). */
+    int engine_version() const { return stretcher_->getEngineVersion(); }
 
     /** Time ratio = output duration / input duration (RubberBand semantics).
         ratio < 1.0 = output shorter (faster); ratio > 1.0 = output longer

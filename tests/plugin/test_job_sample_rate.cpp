@@ -836,3 +836,131 @@ TEST_CASE("EX-01: a cancelled stem export leaves no folder", "[remix][EX-01]")
     CHECK(r.error_message == "cancelled");
     CHECK(dest.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty());
 }
+
+// ── Plan 37-03 (TS-01): R3 for final renders, R2 for previews ───────────────
+
+namespace {
+
+autoremix::StemPaths ts01_stems(const juce::File& dir, double seconds)
+{
+    const double sr = 44100.0;
+    autoremix::StemPaths sp;
+    const auto v = dir.getChildFile("vocals.wav"), d = dir.getChildFile("drums.wav"),
+               b = dir.getChildFile("bass.wav"),   o = dir.getChildFile("other.wav");
+    REQUIRE(write_wav(v, sine(440.0, seconds, sr, 0.3f), sr));
+    REQUIRE(write_wav(d, drum_pattern(124.0, seconds, sr), sr));
+    REQUIRE(write_wav(b, sine(55.0, seconds, sr, 0.4f), sr));
+    REQUIRE(write_wav(o, sine(330.0, seconds, sr, 0.2f), sr));
+    sp.vocals = v.getFullPathName().toStdString();
+    sp.drums  = d.getFullPathName().toStdString();
+    sp.bass   = b.getFullPathName().toStdString();
+    sp.other  = o.getFullPathName().toStdString();
+    sp.valid = true;
+    sp.source_hash = (dir.getFileName() + "_hash").toStdString();
+    return sp;
+}
+
+} // namespace
+
+TEST_CASE("TS-01: render_remix and its stem export stretch with R3", "[remix][TS-01]")
+{
+    namespace stretch = autoremix::dsp::stretch;
+    namespace pre = autoremix::dsp::presets;
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ts01_remix");
+    const auto sp = ts01_stems(dir, 8.0);
+
+    pre::NativeRemixPreset preset;
+    preset.id = "ts01_cs";
+    preset.name = "ts01 C&S";
+    preset.engine = "chopped_screwed";
+    autoremix::RemixParams params;
+    params.engine_id = "ts01_cs";
+    params.export_format = "wav32f";
+    autoremix::jobs::CancelToken cancel;
+
+    stretch::counts().reset();
+    const auto out_path = std::filesystem::path(dir.getChildFile("out.wav").getFullPathName().toStdString());
+    const auto plain = autoremix::jobs::render_remix(fmt, { preset }, sp, params, out_path, cancel);
+    INFO(plain.error_message);
+    REQUIRE(plain.success);
+    INFO("render: r2 " << stretch::counts().r2 << ", r3 " << stretch::counts().r3);
+    CHECK(stretch::counts().r3 > 0);
+    CHECK(stretch::counts().r2 == 0);
+    CHECK(stretch::current() == stretch::Quality::fast);   // the scope is closed again
+
+    const auto dest = dir.getChildFile("export");
+    dest.deleteRecursively();
+    REQUIRE(dest.createDirectory());
+    stretch::counts().reset();
+    const auto r = autoremix::jobs::export_remix_stems(fmt, { preset }, sp, params, dest, "Song", true, cancel);
+    INFO(r.error_message);
+    REQUIRE(r.success);
+    INFO("export: r2 " << stretch::counts().r2 << ", r3 " << stretch::counts().r3);
+    CHECK(stretch::counts().r3 > 0);
+    CHECK(stretch::counts().r2 == 0);
+    const double res = bundle_residual(fmt, r);
+    INFO("residual " << res << " dB");
+    CHECK(res <= -30.0);
+    // The bundle's mix is the plain render.
+    const auto a = load_all(fmt, juce::File(juce::String(out_path.string())));
+    const auto m = load_all(fmt, r.folder.getChildFile("Song - mix.wav"));
+    CHECK(residual_vs(m, a) <= -120.0);
+}
+
+TEST_CASE("TS-01: a final mashup stretches with R3, a preview with R2", "[mashup][TS-01]")
+{
+    namespace stretch = autoremix::dsp::stretch;
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    const auto dir = scratch_dir("ts01_mashup");
+
+    auto analysis = [](double bpm, int bars, const char* first, const char* last) {
+        an::TrackAnalysis a;
+        const double bar = 240.0 / bpm;
+        a.duration_sec = bar * bars;
+        a.sample_rate = 44100.0;
+        a.tempo_bpm = bpm;
+        a.key = "Am";
+        a.structure.num_bars = bars;
+        for (int i = 0; i < bars; ++i) a.structure.bar_times.push_back(bar * i);
+        an::Section s1, s2;
+        s1.label = first; s1.start_bar = 0; s1.end_bar = 8;
+        s2.label = last;  s2.start_bar = 8; s2.end_bar = bars;
+        a.sections = { s1, s2 };
+        return a;
+    };
+    // B at a different tempo, so both sides are stretched.
+    const auto ta = analysis(124.0, 16, "drop", "outro"), tb = analysis(118.0, 16, "intro", "drop");
+    const auto da = dir.getChildFile("a"), db = dir.getChildFile("b");
+    REQUIRE(da.createDirectory());
+    REQUIRE(db.createDirectory());
+    const auto sa = ts01_stems(da, ta.duration_sec), sb = ts01_stems(db, tb.duration_sec);
+
+    autoremix::MashupParams p;
+    p.file_a = dir.getChildFile("a.wav").getFullPathName().toStdString();
+    p.file_b = dir.getChildFile("b.wav").getFullPathName().toStdString();
+    p.mode = "transition";
+    autoremix::jobs::CancelToken cancel;
+    const autoremix::session::AnalysisCache cache(dir.getChildFile("cache"));
+    REQUIRE(cache.store(sa.source_hash, ta).wasOk());
+    REQUIRE(cache.store(sb.source_hash, tb).wasOk());
+
+    stretch::counts().reset();
+    const auto full = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(full.error_message);
+    REQUIRE(full.success);
+    INFO("final: r2 " << stretch::counts().r2 << ", r3 " << stretch::counts().r3);
+    CHECK(stretch::counts().r3 > 0);
+    CHECK(stretch::counts().r2 == 0);
+
+    p.preview = true;
+    stretch::counts().reset();
+    const auto pv = autoremix::jobs::run_mashup(fmt, sa, sb, p, cancel, cache);
+    INFO(pv.error_message);
+    REQUIRE(pv.success);
+    INFO("preview: r2 " << stretch::counts().r2 << ", r3 " << stretch::counts().r3);
+    CHECK(stretch::counts().r2 > 0);
+    CHECK(stretch::counts().r3 == 0);
+}

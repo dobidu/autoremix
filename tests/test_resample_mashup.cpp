@@ -242,3 +242,70 @@ TEST_CASE("R-26: a loop with a known BPM is stretched; an unknown BPM is not",
     const auto plain = autoremix::dsp::samples::load_and_stretch_sample(e, 44100.0, 120.0, fmt);
     CHECK(plain.getNumSamples() == 88200);
 }
+
+// ── Plan 37-03 (EX-04): resampler measured against ~100 dB ──────────────────
+
+namespace {
+
+struct Fit { double amp = 0.0; double residual_db = 0.0; };
+
+/** Least-squares sine fit at `hz` over [from, to) s of channel 0: amplitude
+ *  and residual (everything else: noise, images, distortion) relative to the
+ *  fitted tone, in dB. */
+Fit fit_tone(const juce::AudioBuffer<float>& b, double sr, double hz, double from, double to)
+{
+    constexpr double twoPi = 6.283185307179586;
+    const int i0 = (int) (from * sr), i1 = std::min(b.getNumSamples(), (int) (to * sr));
+    double cc = 0, ss = 0, cs = 0, yc = 0, ys = 0;
+    for (int i = i0; i < i1; ++i) {
+        const double ph = twoPi * hz * (double) i / sr, c = std::cos(ph), s = std::sin(ph);
+        const double y = b.getSample(0, i);
+        cc += c * c; ss += s * s; cs += c * s; yc += y * c; ys += y * s;
+    }
+    const double det = cc * ss - cs * cs;
+    const double a = (yc * ss - ys * cs) / det, d = (ys * cc - yc * cs) / det;
+    double res = 0, fit = 0;
+    for (int i = i0; i < i1; ++i) {
+        const double ph = twoPi * hz * (double) i / sr;
+        const double v = a * std::cos(ph) + d * std::sin(ph);
+        const double e = b.getSample(0, i) - v;
+        res += e * e;
+        fit += v * v;
+    }
+    return { std::sqrt(a * a + d * d), 10.0 * std::log10(res / (fit + 1e-30) + 1e-30) };
+}
+
+} // namespace
+
+TEST_CASE("EX-04: in-band tones are converted with <= -100 dB error and <= 0.01 dB ripple",
+          "[resample][EX-04]")
+{
+    const auto [from, to] = GENERATE(std::pair{ 44100.0, 48000.0 }, std::pair{ 48000.0, 44100.0 },
+                                     std::pair{ 96000.0, 44100.0 }, std::pair{ 22050.0, 44100.0 });
+    const double nyq = 0.5 * std::min(from, to);
+    for (double frac : { 0.05, 0.3, 0.6, 0.9 }) {
+        const double hz = frac * nyq;
+        const auto in  = sine(hz, 2.0, from, 0.5f, 1);
+        const auto out = autoremix::dsp::resample(in, from, to);
+        const auto f   = fit_tone(out, to, hz, 0.25, 1.75);
+        const double gain_db = 20.0 * std::log10(f.amp / 0.5);
+        INFO(from << " -> " << to << " at " << hz << " Hz: residual " << f.residual_db
+                  << " dB, gain " << gain_db << " dB");
+        CHECK(f.residual_db <= -100.0);       // noise, images, distortion
+        CHECK(std::abs(gain_db) <= 0.01);     // passband ripple
+    }
+}
+
+TEST_CASE("EX-04: tones above the new Nyquist are attenuated >= 100 dB",
+          "[resample][EX-04]")
+{
+    const auto [from, to] = GENERATE(std::pair{ 48000.0, 44100.0 }, std::pair{ 96000.0, 44100.0 });
+    const double new_nyq = 0.5 * to, old_nyq = 0.5 * from;
+    for (double hz : { 1.06 * new_nyq, 0.5 * (1.06 * new_nyq + old_nyq), 0.98 * old_nyq }) {
+        const auto in  = sine(hz, 2.0, from, 0.5f, 1);
+        const auto out = autoremix::dsp::resample(in, from, to);
+        const double drop = rms_db(in, from, 0.25, 1.75) - rms_db(out, to, 0.25, 1.75);
+        INFO(from << " -> " << to << " at " << hz << " Hz: attenuation " << drop << " dB");
+        CHECK(drop >= 100.0);
+    }
+}

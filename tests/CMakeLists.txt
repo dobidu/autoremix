@@ -25,6 +25,7 @@ add_executable(autoremix_tests
   test_suggestions.cpp
   test_output_stage.cpp
   test_stem_bundle.cpp
+  test_stretch_quality.cpp
 )
 
 target_include_directories(autoremix_tests PRIVATE
